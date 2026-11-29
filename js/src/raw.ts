@@ -71,6 +71,7 @@ export interface RawModule {
     positions: Float64Array,
     cells: Float64Array,
     nFrames: number,
+    skin: number,
   ) => RawNeighborBatch;
   /** Always bound; true only when built with FASTATOMS_WITH_SYMMETRY. */
   hasSymmetry(): boolean;
@@ -100,6 +101,7 @@ export interface RawNeighborBatch {
   j: Int32Array;
   S: Int32Array;
   d: Float64Array;
+  rebuilds: number;
 }
 
 /** Raw symmetry dataset as embind returns it (camelCase fields). */

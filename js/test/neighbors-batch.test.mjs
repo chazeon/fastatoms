@@ -87,7 +87,13 @@ function batchFrame(batch, f) {
   return out;
 }
 
-function randomBatch(seed, n, frames, size, skew, nKinds) {
+/**
+ * Random frames. Each frame rescales the cell (NPT-like, by up to `strain`) and
+ * moves each atom by up to `step` in fractional units. With `crossings`, about
+ * one atom in ten is moved by a lattice vector in every later frame: a wrapped
+ * MD code does that when an atom crosses a periodic face.
+ */
+function randomBatch(seed, n, frames, size, skew, nKinds, { strain = 0.06, step = 0.3, crossings = false } = {}) {
   const rand = rng(seed);
   const kinds = Array.from({ length: n }, () => Math.floor(rand() * nKinds));
   let cell = randomCell(rand, size, skew);
@@ -96,15 +102,41 @@ function randomBatch(seed, n, frames, size, skew, nKinds) {
   const positions = [];
   for (let f = 0; f < frames; f++) {
     if (f > 0) {
-      // NPT-like rescale, and every atom moved a little.
-      const s = 0.97 + 0.06 * rand();
+      const s = 1 - strain + 2 * strain * rand();
       cell = cell.map((x) => x * s);
-      frac = frac.map((x) => x + 0.3 * (rand() - 0.5));
+      frac = frac.map((x) => x + step * (rand() - 0.5));
+    }
+    const frameFrac = frac.slice();
+    if (crossings && f > 0) {
+      for (let a = 0; a < n; a++) {
+        if (rand() > 0.1) continue;
+        const k = Math.floor(rand() * 3);
+        frameFrac[3 * a + k] += rand() < 0.5 ? -1 : 1;
+      }
     }
     cells.push(...cell);
-    positions.push(...toCart(cell, frac));
+    positions.push(...toCart(cell, frameFrac));
   }
   return { kinds, cells, positions };
+}
+
+/** Checks that a skinned batch matches the skin-0 batch frame by frame, exactly. */
+function checkSkin(seed, n, pbc, size, skew, pairs, frames, skin, options) {
+  const b = randomBatch(seed, n, frames, size, skew, 3, options);
+  const input = { kinds: b.kinds, pbc, pairs, positions: b.positions, cells: b.cells };
+  const exact = neighborListBatch({ ...input, skin: 0 });
+  const skinned = neighborListBatch({ ...input, skin });
+  assert.equal(exact.rebuilds, frames);
+  assert.ok(skinned.rebuilds >= 1 && skinned.rebuilds <= frames, `rebuilds ${skinned.rebuilds}`);
+  for (let f = 0; f < frames; f++) {
+    const want = batchFrame(exact, f);
+    const got = batchFrame(skinned, f);
+    assert.equal(got.size, want.size, `frame ${f}: pair count`);
+    for (const [key, dist] of want) {
+      assert.equal(got.get(key), dist, `frame ${f}: ${key}`);
+    }
+  }
+  return skinned.rebuilds;
 }
 
 function checkParity(seed, n, pbc, size, skew, pairs, frames) {
@@ -173,6 +205,92 @@ test("batch matches neighborList with mixed periodicity", { skip }, () => {
     3,
   );
   checkParity(4, 80, [false, false, false], 7.0, 0.3, [{ a: 0, b: 1, cutoff: 2.8 }], 2);
+});
+
+test("a skin gives the skin-0 pairs exactly, across rebuilds, on a random walk", { skip }, () => {
+  for (const skin of [0.5, 1.0, 1.5]) {
+    checkSkin(
+      31,
+      150,
+      [true, true, true],
+      8.0,
+      0.3,
+      [
+        { a: 0, b: 1, cutoff: 2.64 },
+        { a: 2, b: 1, cutoff: 2.64 },
+        { a: 0, b: 0, cutoff: 4.5 },
+      ],
+      8,
+      skin,
+      { step: 0.02 },
+    );
+  }
+});
+
+test("a skin follows an NPT cell change with no atomic motion", { skip }, () => {
+  // Atoms only follow the cell, up to 20 % a frame, so the strain alone must trigger rebuilds.
+  const rebuilds = checkSkin(
+    32,
+    100,
+    [true, true, true],
+    6.0,
+    0.2,
+    [
+      { a: 0, b: 1, cutoff: 2.6 },
+      { a: 1, b: 2, cutoff: 2.9 },
+    ],
+    10,
+    0.5,
+    { strain: 0.2, step: 0 },
+  );
+  assert.ok(rebuilds >= 2, `rebuilds ${rebuilds}`);
+});
+
+test("a skin handles atoms crossing periodic faces and mixed periodicity", { skip }, () => {
+  checkSkin(
+    33,
+    120,
+    [true, true, true],
+    6.0,
+    0.2,
+    [
+      { a: 0, b: 1, cutoff: 2.6 },
+      { a: 1, b: 2, cutoff: 2.9 },
+    ],
+    10,
+    1.0,
+    { step: 0.2, crossings: true },
+  );
+  checkSkin(
+    34,
+    100,
+    [true, true, false],
+    6.0,
+    0.2,
+    [
+      { a: 0, b: 1, cutoff: 2.6 },
+      { a: 0, b: 2, cutoff: 3.0 },
+    ],
+    8,
+    0.5,
+    { step: 0.2, crossings: true },
+  );
+});
+
+test("a negative skin is a JS Error", { skip }, () => {
+  const b = randomBatch(35, 20, 1, 6.0, 0.2, 3);
+  assert.throws(
+    () =>
+      neighborListBatch({
+        kinds: b.kinds,
+        pbc: [true, true, true],
+        pairs: [{ a: 0, b: 1, cutoff: 2 }],
+        positions: b.positions,
+        cells: b.cells,
+        skin: -1,
+      }),
+    (e) => e instanceof Error,
+  );
 });
 
 test("an empty batch gives offsets [0] and no pairs", { skip }, () => {

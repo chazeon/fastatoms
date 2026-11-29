@@ -39,21 +39,28 @@ struct NeighborBatch {
     std::vector<std::int32_t> j;
     std::vector<std::int32_t> S;       ///< 3 per pair
     std::vector<double> d;
+    std::size_t rebuilds{0};           ///< full searches run (every frame when skin is 0)
 
     [[nodiscard]] std::size_t size() const noexcept { return i.size(); }
 };
 
+/// With a skin, the search is run once at cutoff + skin and the later frames
+/// re-measure its pairs, until an atom has moved far enough (see
+/// neighbor_batch.cpp). The result is the same as with skin 0.
+///
 /// \param kinds      one kind per atom (N entries).
 /// \param pbc        periodic flags; rows of the cell along periodic axes only.
 /// \param pairs      kind pairs with their cutoffs; may be empty.
 /// \param positions  n_frames * N * 3 Cartesian coordinates, frame-major, row-major.
 /// \param cells      n_frames * 9 cell matrices, frame-major, rows are lattice vectors.
+/// \param skin       Verlet skin (Angstrom); 0 searches every frame.
 /// \throws std::invalid_argument for a negative kind, a cutoff that is not
-///         finite and positive, or a singular cell along a periodic axis.
+///         finite and positive, a negative skin, or a singular cell along a
+///         periodic axis.
 [[nodiscard]] NeighborBatch neighbor_pairs_batch(const std::vector<std::int32_t>& kinds,
                                                  const std::array<bool, 3>& pbc,
                                                  const std::vector<KindPair>& pairs,
                                                  const double* positions, const double* cells,
-                                                 std::size_t n_frames);
+                                                 std::size_t n_frames, double skin = 0.0);
 
 }  // namespace fastatoms

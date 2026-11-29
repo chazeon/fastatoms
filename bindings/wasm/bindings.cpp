@@ -783,10 +783,11 @@ val neighbor_list_js(const fa::Atoms& atoms, double cutoff, bool full, const std
 /// Batched neighbour pairs (fastatoms/core/neighbor_batch.hpp). `kinds` is an
 /// Int32Array of N, `pairKinds` an Int32Array of 2 per kind pair, `cutoffs` a
 /// Float64Array of one per kind pair, `positions` a Float64Array of
-/// n_frames * N * 3 and `cells` one of n_frames * 9. Returns
-/// { offsets (Uint32Array, n_frames + 1), i, j, S (3 per pair), d }.
+/// n_frames * N * 3 and `cells` one of n_frames * 9, `skin` the Verlet skin.
+/// Returns { offsets (Uint32Array, n_frames + 1), i, j, S (3 per pair), d,
+/// rebuilds }.
 val neighbor_batch_js(const val& kinds, const val& pbc, const val& pair_kinds, const val& cutoffs,
-                      const val& positions, const val& cells, std::size_t n_frames) {
+                      const val& positions, const val& cells, std::size_t n_frames, double skin) {
     return guarded([&] {
         const std::size_t n = js_length(kinds);
         const std::size_t np = js_length(cutoffs);
@@ -810,7 +811,8 @@ val neighbor_batch_js(const val& kinds, const val& pbc, const val& pair_kinds, c
             pairs[p] = {pair_v[2 * p], pair_v[2 * p + 1], cutoff_v[p]};
         }
         const fa::NeighborBatch batch = fa::neighbor_pairs_batch(kind_v, pbc_from(pbc), pairs,
-                                                                 pos_v.data(), cell_v.data(), n_frames);
+                                                                 pos_v.data(), cell_v.data(), n_frames,
+                                                                 skin);
         std::vector<std::uint32_t> offsets(batch.offsets.begin(), batch.offsets.end());
         const std::size_t m = batch.size();
         val out = val::object();
@@ -819,6 +821,7 @@ val neighbor_batch_js(const val& kinds, const val& pbc, const val& pair_kinds, c
         out.set("j", int32_copy(batch.j.data(), m));
         out.set("S", int32_copy(batch.S.data(), 3 * m));
         out.set("d", float64_copy(batch.d.data(), m));
+        out.set("rebuilds", static_cast<double>(batch.rebuilds));
         return out;
     });
 }

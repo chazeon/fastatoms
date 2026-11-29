@@ -6,7 +6,6 @@
 #include <limits>
 #include <map>
 #include <stdexcept>
-#include <tuple>
 #include <utility>
 
 #include "fastatoms/core/cell.hpp"
@@ -20,11 +19,16 @@ using neighbor_detail::ase_shift;
 using neighbor_detail::check_periodic_cell;
 using Pbc = std::array<bool, 3>;
 using Ints3 = std::array<int, 3>;
+using Doubles3 = std::array<double, 3>;
 using Shift = std::array<std::int32_t, 3>;
 
 /// Relative slack on the search cutoff, so that a pair at d just below the
 /// cutoff is never lost to rounding in the bin geometry.
 constexpr double kSearchRelTol = 1e-10;
+
+/// Largest shift table built per frame; more shifts than this (atoms wrapped
+/// far outside the cell) are computed on demand.
+constexpr std::size_t kMaxShiftTable = 4096;
 
 /// A kind pair in slot form: a <= b are indices into the sorted listed kinds.
 struct SlotPair {
@@ -33,39 +37,57 @@ struct SlotPair {
     double cutoff;
 };
 
-/// What does not change between frames: the kinds and the pair list.
+/// What does not change between frames: the kinds, the pair list and the skin.
 struct Plan {
     std::size_t n_atoms{0};
     Pbc pbc{};
-    std::vector<int> slot_of_atom;                 ///< -1 when the kind is not listed
-    std::vector<int> used_atoms;                   ///< atoms whose kind is listed
-    std::vector<std::vector<int>> atoms_of_slot;   ///< ascending atom indices
+    std::vector<int> slot_of_atom;                ///< -1 when the kind is not listed
+    std::vector<int> used_atoms;                  ///< atoms whose kind is listed
+    std::vector<std::vector<int>> atoms_of_slot;  ///< ascending atom indices
     std::vector<SlotPair> pairs;
     double cutoff_max{0.0};
+    double skin{0.0};
 };
 
-/// Largest shift table built per frame; a frame with more shifts than this
-/// (atoms wrapped far outside the cell) computes each shift on demand.
-constexpr std::size_t kMaxShiftTable = 4096;
+/// A pair kept by a full search for the frames that reuse it. `S` is the image
+/// shift relative to the raw positions of the build frame.
+struct Candidate {
+    std::int32_t i;
+    std::int32_t j;
+    std::int32_t pair;  ///< index into Plan::pairs
+    Shift S;
+};
 
-/// Scratch arrays, reused from frame to frame.
-struct Scratch {
-    std::vector<std::array<double, 3>> shifts;  ///< S @ cell for every S of the frame
-    Ints3 shift_lo{};                           ///< smallest S component in the table
-    Ints3 shift_width{};                        ///< table extent per axis
-    bool shift_table{false};
-    std::vector<std::array<double, 3>> frac;  ///< fractional coordinates, wrapped on periodic axes
-    std::vector<Ints3> wrap;                  ///< floor of the raw fractional coordinates
+/// The build frame of a list, and what later frames compare against.
+struct Reference {
+    bool valid{false};
+    Mat3 box{};                       ///< box of the build frame
+    std::vector<Doubles3> raw;        ///< raw fractional coordinates, per atom
+    std::vector<Candidate> candidates;
+};
+
+/// Per-frame geometry, and the cell list when the frame is searched.
+struct Geometry {
+    Mat3 box{};                        ///< basis for fractional coordinates
+    std::array<double, 3> width{};     ///< interplanar spacing of the box per axis
+    std::vector<Doubles3> raw;         ///< fractional, unwrapped (per atom)
+    std::vector<Doubles3> frac;        ///< fractional, wrapped on periodic axes
+    std::vector<Ints3> wrap;           ///< floor of raw on periodic axes
+    std::vector<Ints3> drift;          ///< periodic wraps since the build frame
     std::vector<Ints3> bin;
-    std::vector<std::size_t> start;           ///< CSR over (slot, bin)
-    std::vector<std::size_t> cursor;
+    std::array<int, 3> nb{};           ///< bins per axis
+    std::array<int, 3> reach{};        ///< bins searched on each side
+    std::vector<std::size_t> start;    ///< CSR over (slot, bin)
     std::vector<int> cell_atoms;
+    Ints3 shift_lo{};                  ///< smallest S component of the shift table
+    Ints3 shift_width{};               ///< table extent per axis
+    bool shift_table{false};
+    std::vector<Doubles3> shifts;      ///< S @ cell for every S of the table
 };
 
 /// The periodic rows are the cell's own; each free axis gets a unit vector
-/// orthogonal to the periodic ones (the same rule as the vesin box), so that
-/// the fractional coordinates exist for every axis. Only the directions
-/// matter here: free axes never take a shift.
+/// orthogonal to the periodic ones (the same rule as the vesin box). Free
+/// axes never take a shift, so only the basis matters there.
 [[nodiscard]] Mat3 search_box(const Mat3& cell, const Pbc& pbc) {
     std::vector<std::size_t> periodic;
     std::vector<std::size_t> free_axes;
@@ -102,8 +124,20 @@ struct Scratch {
     return Mat3::from_rows(rows[0], rows[1], rows[2]);
 }
 
-/// Splits the unwrapped bin u into a bin q in [0, nb) and a shift s, with
-/// u = q + s * nb. An atom wrapped into bin q, seen with shift s, lies in bin u.
+[[nodiscard]] Mat3 multiply(const Mat3& a, const Mat3& b) {
+    Mat3 c{};
+    for (std::size_t r = 0; r < 3; ++r) {
+        for (std::size_t k = 0; k < 3; ++k) {
+            for (std::size_t col = 0; col < 3; ++col) {
+                c(r, col) += a(r, k) * b(k, col);
+            }
+        }
+    }
+    return c;
+}
+
+/// Splits the unwrapped bin u into a bin q in [0, nb) and a shift s with
+/// u = q + s * nb: an atom in bin q, seen with shift s, lies in bin u.
 void split_bin(int u, int nb, int& q, int& s) {
     s = u >= 0 ? u / nb : -((-u + nb - 1) / nb);
     q = u - s * nb;
@@ -111,7 +145,7 @@ void split_bin(int u, int nb, int& q, int& s) {
 
 /// True when the first non-zero component of S is positive.
 [[nodiscard]] bool lex_positive(const Shift& s) {
-    for (int c : s) {
+    for (std::int32_t c : s) {
         if (c != 0) {
             return c > 0;
         }
@@ -119,196 +153,216 @@ void split_bin(int u, int nb, int& q, int& s) {
     return false;
 }
 
-void search_frame(const Plan& plan, const double* x, const double* cell9, NeighborBatch& out,
-                  Scratch& s) {
-    if (plan.pairs.empty() || plan.used_atoms.empty()) {
-        return;
-    }
-    Mat3 cell{};
-    for (std::size_t k = 0; k < 9; ++k) {
-        cell.m[k] = cell9[k];
-    }
+/// Fractional coordinates of every used atom in the frame's box.
+void set_frame(const Plan& plan, const Mat3& cell, const double* x, Geometry& g) {
     check_periodic_cell(cell, plan.pbc);
-    const Mat3 box = search_box(cell, plan.pbc);
-    const Mat3 inv = Cell(box).inverse_matrix();
-
-    // Interplanar spacing of the box along each axis: a distance r moves the
-    // fractional coordinate by at most r / width.
-    std::array<double, 3> width{};
+    g.box = search_box(cell, plan.pbc);
+    const Mat3 inv = Cell(g.box).inverse_matrix();
     for (std::size_t k = 0; k < 3; ++k) {
         const double c0 = inv(0, k), c1 = inv(1, k), c2 = inv(2, k);
-        width[k] = 1.0 / std::sqrt(c0 * c0 + c1 * c1 + c2 * c2);
+        g.width[k] = 1.0 / std::sqrt(c0 * c0 + c1 * c1 + c2 * c2);
     }
+    g.raw.resize(plan.n_atoms);
+    g.frac.resize(plan.n_atoms);
+    g.wrap.resize(plan.n_atoms);
+    for (const int i : plan.used_atoms) {
+        const double* r = x + 3 * static_cast<std::size_t>(i);
+        for (std::size_t k = 0; k < 3; ++k) {
+            const double f = r[0] * inv(0, k) + r[1] * inv(1, k) + r[2] * inv(2, k);
+            g.raw[i][k] = f;
+            g.frac[i][k] = f;
+            g.wrap[i][k] = 0;
+            if (plan.pbc[k]) {
+                const double n = std::floor(f);
+                g.wrap[i][k] = static_cast<int>(n);
+                g.frac[i][k] = f - n;
+            }
+        }
+    }
+}
 
-    s.frac.resize(plan.n_atoms);
-    s.wrap.resize(plan.n_atoms);
-    s.bin.resize(plan.n_atoms);
-    std::array<double, 3> fmin{}, fmax{};
-    fmin.fill(1e300);
-    fmax.fill(-1e300);
+/// S @ cell for the shifts of the table [lo, lo + width), or for any other S.
+void reset_shifts(Geometry& g, const Mat3& cell, const Ints3& lo, const Ints3& hi) {
+    std::size_t total = 1;
+    for (std::size_t k = 0; k < 3; ++k) {
+        g.shift_lo[k] = lo[k];
+        g.shift_width[k] = hi[k] - lo[k] + 1;
+        total *= static_cast<std::size_t>(g.shift_width[k]);
+    }
+    g.shift_table = total <= kMaxShiftTable;
+    if (!g.shift_table) {
+        return;
+    }
+    g.shifts.resize(total);
+    for (std::size_t idx = 0; idx < total; ++idx) {
+        std::size_t rest = idx;
+        Shift S{};
+        for (std::size_t k = 3; k-- > 0;) {
+            const auto w = static_cast<std::size_t>(g.shift_width[k]);
+            S[k] = static_cast<std::int32_t>(rest % w) + g.shift_lo[k];
+            rest /= w;
+        }
+        const auto shift = ase_shift(cell, S);
+        g.shifts[idx] = {shift[0], shift[1], shift[2]};
+    }
+}
+
+[[nodiscard]] Doubles3 shift_of(const Geometry& g, const Mat3& cell, const Shift& S) {
+    if (g.shift_table) {
+        std::size_t idx = 0;
+        bool inside = true;
+        for (std::size_t k = 0; k < 3; ++k) {
+            const int off = S[k] - g.shift_lo[k];
+            inside = inside && off >= 0 && off < g.shift_width[k];
+            idx = idx * static_cast<std::size_t>(g.shift_width[k]) + static_cast<std::size_t>(off);
+        }
+        if (inside) {
+            return g.shifts[idx];
+        }
+    }
+    const auto shift = ase_shift(cell, S);
+    return {shift[0], shift[1], shift[2]};
+}
+
+/// Linear index of a bin.
+[[nodiscard]] std::size_t bin_index(const Geometry& g, const Ints3& b) {
+    return (static_cast<std::size_t>(b[0]) * g.nb[1] + b[1]) * g.nb[2] + b[2];
+}
+
+/// The cell list of the frame, for pairs up to the largest cutoff plus the
+/// skin. A bin is at least the search cutoff wide across the box, so a partner
+/// lies in the bin next to the atom's own, or `reach` bins away when the cell
+/// is smaller than the cutoff.
+void build_cells(const Plan& plan, const Mat3& cell, Geometry& g) {
+    const double c_search = (plan.cutoff_max + plan.skin) * (1.0 + kSearchRelTol);
+    const int cap = static_cast<int>(std::cbrt(4.0 * static_cast<double>(plan.used_atoms.size()))) + 1;
+
+    Doubles3 fmin{}, fmax{};
+    fmin.fill(std::numeric_limits<double>::infinity());
+    fmax.fill(-std::numeric_limits<double>::infinity());
     Ints3 nlo{}, nhi{};
     nlo.fill(std::numeric_limits<int>::max());
     nhi.fill(std::numeric_limits<int>::min());
     for (const int i : plan.used_atoms) {
-        const double* r = x + 3 * static_cast<std::size_t>(i);
         for (std::size_t k = 0; k < 3; ++k) {
-            double f = r[0] * inv(0, k) + r[1] * inv(1, k) + r[2] * inv(2, k);
-            s.wrap[i][k] = 0;
-            if (plan.pbc[k]) {
-                const double n = std::floor(f);
-                s.wrap[i][k] = static_cast<int>(n);
-                f -= n;
-            }
-            s.frac[i][k] = f;
-            fmin[k] = std::min(fmin[k], f);
-            fmax[k] = std::max(fmax[k], f);
-            nlo[k] = std::min(nlo[k], s.wrap[i][k]);
-            nhi[k] = std::max(nhi[k], s.wrap[i][k]);
+            fmin[k] = std::min(fmin[k], g.frac[i][k]);
+            fmax[k] = std::max(fmax[k], g.frac[i][k]);
+            nlo[k] = std::min(nlo[k], g.wrap[i][k]);
+            nhi[k] = std::max(nhi[k], g.wrap[i][k]);
         }
     }
 
-    // Bins per axis: the bin size (Angstrom) is at least the search cutoff, so
-    // a partner lies in the bin next to the atom's own, or `reach` bins away
-    // when the cell is smaller than the cutoff.
-    const double c_search = plan.cutoff_max * (1.0 + kSearchRelTol);
-    const int cap = static_cast<int>(std::cbrt(4.0 * static_cast<double>(plan.used_atoms.size()))) + 1;
-    std::array<int, 3> nb{}, reach{};
     std::array<double, 3> h{};
     for (std::size_t k = 0; k < 3; ++k) {
         const double span = plan.pbc[k] ? 1.0 : fmax[k] - fmin[k];
-        const double extent = span * width[k];
+        const double extent = span * g.width[k];
         const int nbk = std::clamp(static_cast<int>(std::min(std::floor(extent / c_search), 1e9)), 1,
                                    std::max(1, cap));
-        nb[k] = nbk;
+        g.nb[k] = nbk;
         h[k] = plan.pbc[k] ? 1.0 / nbk : (nbk > 1 ? span / nbk : 0.0);
         if (!plan.pbc[k] && nbk == 1) {
-            reach[k] = 0;  // one bin holds every atom along this axis
+            g.reach[k] = 0;  // one bin holds every atom along this axis
         } else {
-            reach[k] = std::max(1, static_cast<int>(std::ceil(c_search / (width[k] * h[k]))));
+            g.reach[k] = std::max(1, static_cast<int>(std::ceil(c_search / (g.width[k] * h[k]))));
         }
     }
 
+    g.bin.resize(plan.n_atoms);
     for (const int i : plan.used_atoms) {
         for (std::size_t k = 0; k < 3; ++k) {
-            const double u = plan.pbc[k] ? s.frac[i][k] : s.frac[i][k] - fmin[k];
-            const int b = nb[k] == 1 ? 0 : static_cast<int>(std::floor(u / h[k]));
-            s.bin[i][k] = std::clamp(b, 0, nb[k] - 1);
+            const double u = plan.pbc[k] ? g.frac[i][k] : g.frac[i][k] - fmin[k];
+            const int b = g.nb[k] == 1 ? 0 : static_cast<int>(std::floor(u / h[k]));
+            g.bin[i][k] = std::clamp(b, 0, g.nb[k] - 1);
         }
     }
 
-    // Every shift the pairs below can take is S' + n_i - n_j, with S' within
-    // reach + 1 of zero on a periodic axis and n_i - n_j within the spread of
-    // the wrap counts. Each of those shifts is computed once here, with the
-    // same arithmetic as ase_shift: the FMA chain is slow where fma is
-    // emulated, and it would otherwise run for every candidate pair.
-    s.shift_table = true;
-    std::size_t total = 1;
-    for (std::size_t k = 0; k < 3; ++k) {
-        const int margin = plan.pbc[k] ? reach[k] + 1 : 0;
-        const int spread = plan.pbc[k] ? nhi[k] - nlo[k] : 0;
-        s.shift_lo[k] = -(margin + spread);
-        s.shift_width[k] = 2 * (margin + spread) + 1;
-        total *= static_cast<std::size_t>(s.shift_width[k]);
-    }
-    s.shift_table = total <= kMaxShiftTable;
-    if (s.shift_table) {
-        s.shifts.resize(total);
-        for (std::size_t idx = 0; idx < total; ++idx) {
-            std::size_t rest = idx;
-            std::array<std::int32_t, 3> S{};
-            for (std::size_t k = 3; k-- > 0;) {
-                const auto w = static_cast<std::size_t>(s.shift_width[k]);
-                S[k] = static_cast<std::int32_t>(rest % w) + s.shift_lo[k];
-                rest /= w;
-            }
-            s.shifts[idx] = ase_shift(cell, S);
-        }
-    }
-
-    // Counting sort of the atoms by (slot, bin).
-    const std::size_t nbins = static_cast<std::size_t>(nb[0]) * nb[1] * nb[2];
-    const auto bin_index = [&](const Ints3& b) {
-        return (static_cast<std::size_t>(b[0]) * nb[1] + b[1]) * nb[2] + b[2];
-    };
+    // Counting sort of the used atoms by (slot, bin).
+    const std::size_t nbins = static_cast<std::size_t>(g.nb[0]) * g.nb[1] * g.nb[2];
     const std::size_t n_slots = plan.atoms_of_slot.size();
-    s.start.assign(n_slots * nbins + 1, 0);
+    g.start.assign(n_slots * nbins + 1, 0);
     for (const int i : plan.used_atoms) {
-        ++s.start[static_cast<std::size_t>(plan.slot_of_atom[i]) * nbins + bin_index(s.bin[i]) + 1];
+        ++g.start[static_cast<std::size_t>(plan.slot_of_atom[i]) * nbins + bin_index(g, g.bin[i]) + 1];
     }
-    for (std::size_t k = 1; k < s.start.size(); ++k) {
-        s.start[k] += s.start[k - 1];
+    for (std::size_t k = 1; k < g.start.size(); ++k) {
+        g.start[k] += g.start[k - 1];
     }
-    s.cursor.assign(s.start.begin(), s.start.end() - 1);
-    s.cell_atoms.resize(plan.used_atoms.size());
+    std::vector<std::size_t> cursor(g.start.begin(), g.start.end() - 1);
+    g.cell_atoms.resize(plan.used_atoms.size());
     for (const int i : plan.used_atoms) {
-        const std::size_t key = static_cast<std::size_t>(plan.slot_of_atom[i]) * nbins + bin_index(s.bin[i]);
-        s.cell_atoms[s.cursor[key]++] = i;
+        const std::size_t key =
+            static_cast<std::size_t>(plan.slot_of_atom[i]) * nbins + bin_index(g, g.bin[i]);
+        g.cell_atoms[cursor[key]++] = i;
     }
 
-    for (const SlotPair& p : plan.pairs) {
-        for (const int i : plan.atoms_of_slot[p.a]) {
-            const Ints3& bi = s.bin[i];
-            const Ints3& ni = s.wrap[i];
-            for (int ox = -reach[0]; ox <= reach[0]; ++ox) {
+    // Every shift a pair can take is S' + n_i - n_j, with S' within reach + 1
+    // of zero on a periodic axis and n_i - n_j within the spread of the wraps.
+    Ints3 lo{}, hi{};
+    for (std::size_t k = 0; k < 3; ++k) {
+        const int margin = plan.pbc[k] ? g.reach[k] + 1 : 0;
+        const int spread = plan.pbc[k] ? nhi[k] - nlo[k] : 0;
+        lo[k] = -(margin + spread);
+        hi[k] = margin + spread;
+    }
+    reset_shifts(g, cell, lo, hi);
+}
+
+/// Searches the cell list for the pairs of the listed kind pairs. A pair with
+/// d < cutoff is emitted; with `store` set, every pair with d < cutoff + skin
+/// is kept too, for the frames that reuse this search.
+void cell_search(const Plan& plan, const Mat3& cell, const double* x, const Geometry& g,
+                 std::vector<Candidate>* store, NeighborBatch& out) {
+    const std::size_t nbins = static_cast<std::size_t>(g.nb[0]) * g.nb[1] * g.nb[2];
+    for (std::size_t p = 0; p < plan.pairs.size(); ++p) {
+        const SlotPair& pair = plan.pairs[p];
+        const double keep_below = pair.cutoff + plan.skin;
+        for (const int i : plan.atoms_of_slot[pair.a]) {
+            const Ints3& bi = g.bin[i];
+            const Ints3& ni = g.wrap[i];
+            for (int ox = -g.reach[0]; ox <= g.reach[0]; ++ox) {
                 int qx = 0, sx = 0;
                 if (plan.pbc[0]) {
-                    split_bin(bi[0] + ox, nb[0], qx, sx);
+                    split_bin(bi[0] + ox, g.nb[0], qx, sx);
                 } else {
                     qx = bi[0] + ox;
-                    if (qx < 0 || qx >= nb[0]) continue;
+                    if (qx < 0 || qx >= g.nb[0]) continue;
                 }
-                for (int oy = -reach[1]; oy <= reach[1]; ++oy) {
+                for (int oy = -g.reach[1]; oy <= g.reach[1]; ++oy) {
                     int qy = 0, sy = 0;
                     if (plan.pbc[1]) {
-                        split_bin(bi[1] + oy, nb[1], qy, sy);
+                        split_bin(bi[1] + oy, g.nb[1], qy, sy);
                     } else {
                         qy = bi[1] + oy;
-                        if (qy < 0 || qy >= nb[1]) continue;
+                        if (qy < 0 || qy >= g.nb[1]) continue;
                     }
-                    for (int oz = -reach[2]; oz <= reach[2]; ++oz) {
+                    for (int oz = -g.reach[2]; oz <= g.reach[2]; ++oz) {
                         int qz = 0, sz = 0;
                         if (plan.pbc[2]) {
-                            split_bin(bi[2] + oz, nb[2], qz, sz);
+                            split_bin(bi[2] + oz, g.nb[2], qz, sz);
                         } else {
                             qz = bi[2] + oz;
-                            if (qz < 0 || qz >= nb[2]) continue;
+                            if (qz < 0 || qz >= g.nb[2]) continue;
                         }
-                        const std::size_t key = static_cast<std::size_t>(p.b) * nbins +
-                                                bin_index({qx, qy, qz});
-                        for (std::size_t c = s.start[key]; c < s.start[key + 1]; ++c) {
-                            const int j = s.cell_atoms[c];
-                            if (p.a == p.b && j < i) {
+                        const std::size_t key =
+                            static_cast<std::size_t>(pair.b) * nbins + bin_index(g, {qx, qy, qz});
+                        for (std::size_t c = g.start[key]; c < g.start[key + 1]; ++c) {
+                            const int j = g.cell_atoms[c];
+                            if (pair.a == pair.b && j < i) {
                                 continue;
                             }
-                            // The pair is (i, j, S) with S = S' + n_i - n_j, where S' is
-                            // the shift of the wrapped j found above.
-                            const Ints3& nj = s.wrap[j];
+                            // (i, j, S) with S = S' + n_i - n_j, S' the shift of the wrapped j.
+                            const Ints3& nj = g.wrap[j];
                             const Shift S{static_cast<std::int32_t>(sx + ni[0] - nj[0]),
                                           static_cast<std::int32_t>(sy + ni[1] - nj[1]),
                                           static_cast<std::int32_t>(sz + ni[2] - nj[2])};
-                            if (p.a == p.b && j == i && !lex_positive(S)) {
+                            if (pair.a == pair.b && j == i && !lex_positive(S)) {
                                 continue;
                             }
-                            std::array<double, 3> shift{};
-                            const bool in_table = s.shift_table &&
-                                                  S[0] >= s.shift_lo[0] &&
-                                                  S[0] < s.shift_lo[0] + s.shift_width[0] &&
-                                                  S[1] >= s.shift_lo[1] &&
-                                                  S[1] < s.shift_lo[1] + s.shift_width[1] &&
-                                                  S[2] >= s.shift_lo[2] &&
-                                                  S[2] < s.shift_lo[2] + s.shift_width[2];
-                            if (in_table) {
-                                const auto idx =
-                                    (static_cast<std::size_t>(S[0] - s.shift_lo[0]) * s.shift_width[1] +
-                                     static_cast<std::size_t>(S[1] - s.shift_lo[1])) *
-                                        s.shift_width[2] +
-                                    static_cast<std::size_t>(S[2] - s.shift_lo[2]);
-                                shift = s.shifts[idx];
-                            } else {
-                                shift = ase_shift(cell, S);
+                            const Doubles3 shift = shift_of(g, cell, S);
+                            const auto image = ase_image(x, i, j, {shift[0], shift[1], shift[2]});
+                            if (store != nullptr && image.d < keep_below) {
+                                store->push_back({i, j, static_cast<std::int32_t>(p), S});
                             }
-                            const auto image = ase_image(x, i, j, shift);
-                            if (image.d < p.cutoff) {
+                            if (image.d < pair.cutoff) {
                                 out.i.push_back(i);
                                 out.j.push_back(j);
                                 out.S.insert(out.S.end(), S.begin(), S.end());
@@ -322,11 +376,98 @@ void search_frame(const Plan& plan, const double* x, const double* cell9, Neighb
     }
 }
 
+/// True when the candidates of the build frame can no longer be trusted for
+/// this frame. Sets `drift` to the periodic wraps of each atom since the build
+/// (raw coordinates, in the frame's box), which the reuse step needs.
+///
+/// Let D_b be a pair vector of the build frame and G = B_b^-1 B_f. In this
+/// frame the same image is D_b G + (u_j - u_i), where u_a is the fractional
+/// displacement of atom a since the build, taken modulo the lattice and
+/// expressed in the frame's box. A pair left out of the list has |D_b| >=
+/// cutoff + skin, so it stays at least cutoff away while
+/// 2 max|u| + ||G - I|| (cutoff_max + skin) <= skin.
+[[nodiscard]] bool must_rebuild(const Plan& plan, const Reference& ref, Geometry& g) {
+    const Mat3 G = multiply(Cell(ref.box).inverse_matrix(), g.box);
+    double strain2 = 0.0;
+    for (std::size_t r = 0; r < 3; ++r) {
+        for (std::size_t c = 0; c < 3; ++c) {
+            const double diff = G(r, c) - (r == c ? 1.0 : 0.0);
+            strain2 += diff * diff;
+        }
+    }
+    const double strain = std::sqrt(strain2);
+
+    g.drift.resize(plan.n_atoms);
+    double max_u = 0.0;
+    for (const int i : plan.used_atoms) {
+        Ints3 K{};
+        Doubles3 df{};
+        for (std::size_t k = 0; k < 3; ++k) {
+            const double d = g.raw[i][k] - ref.raw[i][k];
+            if (plan.pbc[k]) {
+                K[k] = static_cast<int>(std::round(d));
+                df[k] = d - K[k];
+            } else {
+                df[k] = d;
+            }
+        }
+        g.drift[i] = K;
+        const Vec3 u = df[0] * g.box.row(0) + df[1] * g.box.row(1) + df[2] * g.box.row(2);
+        max_u = std::max(max_u, u.norm());
+    }
+    return 2.0 * max_u + strain * (plan.cutoff_max + plan.skin) > plan.skin;
+}
+
+/// Re-measures the candidates of the build frame in this frame. The image of
+/// (i, j, S_b) here is (i, j, S_b - K_j + K_i), with K the drift of each atom.
+void measure(const Plan& plan, const Mat3& cell, const double* x, Geometry& g,
+             const std::vector<Candidate>& candidates, NeighborBatch& out) {
+    if (candidates.empty()) {
+        return;
+    }
+    const auto frame_shift = [&](const Candidate& c) {
+        const Ints3& Ki = g.drift[c.i];
+        const Ints3& Kj = g.drift[c.j];
+        Shift S{};
+        for (std::size_t k = 0; k < 3; ++k) {
+            S[k] = c.S[k] - Kj[k] + Ki[k];
+        }
+        return S;
+    };
+
+    Ints3 lo{}, hi{};
+    lo.fill(std::numeric_limits<int>::max());
+    hi.fill(std::numeric_limits<int>::min());
+    for (const Candidate& c : candidates) {
+        const Shift S = frame_shift(c);
+        for (std::size_t k = 0; k < 3; ++k) {
+            lo[k] = std::min(lo[k], static_cast<int>(S[k]));
+            hi[k] = std::max(hi[k], static_cast<int>(S[k]));
+        }
+    }
+    reset_shifts(g, cell, lo, hi);
+
+    for (const Candidate& c : candidates) {
+        const Shift S = frame_shift(c);
+        const Doubles3 shift = shift_of(g, cell, S);
+        const auto image = ase_image(x, c.i, c.j, {shift[0], shift[1], shift[2]});
+        if (image.d < plan.pairs[static_cast<std::size_t>(c.pair)].cutoff) {
+            out.i.push_back(c.i);
+            out.j.push_back(c.j);
+            out.S.insert(out.S.end(), S.begin(), S.end());
+            out.d.push_back(image.d);
+        }
+    }
+}
+
 }  // namespace
 
 NeighborBatch neighbor_pairs_batch(const std::vector<std::int32_t>& kinds, const Pbc& pbc,
                                    const std::vector<KindPair>& pairs, const double* positions,
-                                   const double* cells, std::size_t n_frames) {
+                                   const double* cells, std::size_t n_frames, double skin) {
+    if (!std::isfinite(skin) || skin < 0.0) {
+        throw std::invalid_argument("neighbor_pairs_batch: skin must be finite and not negative");
+    }
     for (const std::int32_t k : kinds) {
         if (k < 0) {
             throw std::invalid_argument("neighbor_pairs_batch: kinds must be non-negative");
@@ -355,25 +496,26 @@ NeighborBatch neighbor_pairs_batch(const std::vector<std::int32_t>& kinds, const
     }
     std::sort(listed.begin(), listed.end());
     listed.erase(std::unique(listed.begin(), listed.end()), listed.end());
+    const auto slot_of = [&](std::int32_t kind) {
+        return static_cast<int>(std::lower_bound(listed.begin(), listed.end(), kind) - listed.begin());
+    };
 
     Plan plan;
     plan.n_atoms = kinds.size();
     plan.pbc = pbc;
+    plan.skin = skin;
     plan.atoms_of_slot.resize(listed.size());
     plan.slot_of_atom.assign(kinds.size(), -1);
     for (std::size_t i = 0; i < kinds.size(); ++i) {
         const auto it = std::lower_bound(listed.begin(), listed.end(), kinds[i]);
         if (it != listed.end() && *it == kinds[i]) {
-            const int slot = static_cast<int>(it - listed.begin());
+            const int slot = slot_of(kinds[i]);
             plan.slot_of_atom[i] = slot;
             plan.atoms_of_slot[slot].push_back(static_cast<int>(i));
             plan.used_atoms.push_back(static_cast<int>(i));
         }
     }
     for (const auto& [key, cutoff] : merged) {
-        const auto slot_of = [&](std::int32_t kind) {
-            return static_cast<int>(std::lower_bound(listed.begin(), listed.end(), kind) - listed.begin());
-        };
         plan.pairs.push_back({slot_of(key.first), slot_of(key.second), cutoff});
         plan.cutoff_max = std::max(plan.cutoff_max, cutoff);
     }
@@ -381,10 +523,33 @@ NeighborBatch neighbor_pairs_batch(const std::vector<std::int32_t>& kinds, const
     NeighborBatch out;
     out.offsets.reserve(n_frames + 1);
     out.offsets.push_back(0);
-    Scratch scratch;
+    Geometry g;
+    Reference ref;
     const std::size_t n = kinds.size();
     for (std::size_t f = 0; f < n_frames; ++f) {
-        search_frame(plan, positions + 3 * n * f, cells + 9 * f, out, scratch);
+        const double* x = positions + 3 * n * f;
+        Mat3 cell{};
+        for (std::size_t k = 0; k < 9; ++k) {
+            cell.m[k] = cells[9 * f + k];
+        }
+        if (!plan.pairs.empty() && !plan.used_atoms.empty()) {
+            set_frame(plan, cell, x, g);
+            if (plan.skin == 0.0 || !ref.valid || must_rebuild(plan, ref, g)) {
+                build_cells(plan, cell, g);
+                if (plan.skin > 0.0) {
+                    ref.valid = true;
+                    ref.box = g.box;
+                    ref.raw = g.raw;
+                    ref.candidates.clear();
+                    cell_search(plan, cell, x, g, &ref.candidates, out);
+                } else {
+                    cell_search(plan, cell, x, g, nullptr, out);
+                }
+                ++out.rebuilds;
+            } else {
+                measure(plan, cell, x, g, ref.candidates, out);
+            }
+        }
         out.offsets.push_back(out.size());
     }
     return out;

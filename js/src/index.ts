@@ -86,6 +86,13 @@ export interface NeighborBatchInput {
   positions: ArrayLike<number>;
   /** Cell of every frame, row-major, rows are lattice vectors: F * 9 values. */
   cells: ArrayLike<number>;
+  /**
+   * Verlet skin (Angstrom, default 0). With a skin the search runs at cutoff +
+   * skin and later frames re-measure its pairs, until an atom has moved far
+   * enough (or the cell has strained enough) for the list to be unsafe. The
+   * pairs are the same as with skin 0.
+   */
+  skin?: number;
 }
 
 /**
@@ -103,6 +110,8 @@ export interface NeighborBatchResult {
   S: Int32Array;
   /** Distances, the same as `neighborList` gives for the pair. */
   d: Float64Array;
+  /** Full searches run: every frame with skin 0, else the first frame and each rebuild. */
+  rebuilds: number;
 }
 
 /**
@@ -152,8 +161,9 @@ export function neighborListBatch(input: NeighborBatchInput): NeighborBatchResul
   const positions = input.positions instanceof Float64Array ? input.positions : Float64Array.from(input.positions);
   const cells = input.cells instanceof Float64Array ? input.cells : Float64Array.from(input.cells);
   const pbc = Array.from(input.pbc, (flag) => Boolean(flag));
+  const skin = input.skin ?? 0;
   return native(() =>
-    module.neighborListBatch?.(kinds, pbc, pairKinds, cutoffs, positions, cells, frames),
+    module.neighborListBatch?.(kinds, pbc, pairKinds, cutoffs, positions, cells, frames, skin),
   ) as NeighborBatchResult;
 }
 

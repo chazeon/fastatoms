@@ -140,24 +140,39 @@ struct Batch {
     std::vector<double> cells;      // frames * 9
 };
 
+/// `step` is the largest move of an atom per frame (Angstrom). With `crossings`,
+/// about one atom in ten is moved by a lattice vector in every frame after the
+/// first, as a wrapped MD code does when an atom crosses a periodic face.
 Batch random_batch(std::mt19937& rng, std::size_t n, std::size_t frames, double size, double skew,
-                   std::size_t n_kinds) {
+                   std::size_t n_kinds, double step = 0.15, bool crossings = false,
+                   const Pbc& pbc = {true, true, true}, double strain = 0.03) {
     Batch b;
     std::uniform_int_distribution<int> kind(0, static_cast<int>(n_kinds) - 1);
     for (std::size_t a = 0; a < n; ++a) b.kinds.push_back(kind(rng));
     const Mat3 base = random_cell(rng, size, skew);
-    std::uniform_real_distribution<double> scale(0.97, 1.03);
-    std::uniform_real_distribution<double> step(-0.15, 0.15);
+    std::uniform_real_distribution<double> scale(1.0 - strain, 1.0 + strain);
+    std::uniform_real_distribution<double> move(-step, step);
+    std::uniform_real_distribution<double> unit(0.0, 1.0);
     Mat3 cell = base;
     std::vector<double> pos = random_positions(rng, Cell(base, {true, true, true}), n);
     for (std::size_t f = 0; f < frames; ++f) {
         if (f > 0) {
             const double s = scale(rng);
             for (double& v : cell.m) v *= s;
-            for (double& v : pos) v = v * s + step(rng);
+            for (double& v : pos) v = v * s + move(rng);
+        }
+        std::vector<double> frame_pos = pos;
+        if (crossings && f > 0) {
+            for (std::size_t a = 0; a < n; ++a) {
+                if (unit(rng) > 0.1) continue;
+                const std::size_t k = static_cast<std::size_t>(unit(rng) * 3.0) % 3;
+                if (!pbc[k]) continue;
+                const double sign = unit(rng) < 0.5 ? -1.0 : 1.0;
+                for (std::size_t c = 0; c < 3; ++c) frame_pos[3 * a + c] += sign * cell(k, c);
+            }
         }
         b.cells.insert(b.cells.end(), cell.m.begin(), cell.m.end());
-        b.positions.insert(b.positions.end(), pos.begin(), pos.end());
+        b.positions.insert(b.positions.end(), frame_pos.begin(), frame_pos.end());
     }
     return b;
 }
@@ -276,6 +291,77 @@ FA_TEST(batch_rejects_bad_input) {
     const std::vector<double> singular(9, 0.0);
     FA_CHECK_THROWS(neighbor_pairs_batch(kinds, {true, true, true}, {{0, 1, 2.0}},
                                          positions.data(), singular.data(), 1),
+                    std::invalid_argument);
+}
+
+namespace {
+
+/// With a skin, every frame must match the skin-0 search exactly, whatever the
+/// rebuilds. Returns the number of rebuilds of the skin run.
+std::size_t run_skin(std::uint32_t seed, std::size_t n, const Pbc& pbc, double size, double skew,
+                     const std::vector<KindPair>& pairs, std::size_t frames, double skin,
+                     double step, bool crossings, double strain = 0.03) {
+    std::mt19937 rng(seed);
+    const Batch b = random_batch(rng, n, frames, size, skew, 3, step, crossings, pbc, strain);
+    const NeighborBatch exact = neighbor_pairs_batch(b.kinds, pbc, pairs, b.positions.data(),
+                                                     b.cells.data(), frames, 0.0);
+    const NeighborBatch skinned = neighbor_pairs_batch(b.kinds, pbc, pairs, b.positions.data(),
+                                                       b.cells.data(), frames, skin);
+    FA_CHECK(skinned.offsets.size() == frames + 1);
+    FA_CHECK(skinned.rebuilds >= 1);
+    FA_CHECK(skinned.rebuilds <= frames);
+    FA_CHECK(exact.rebuilds == frames);
+    for (std::size_t f = 0; f < frames; ++f) {
+        check_frame(skinned, f, batch_frame(exact, f));
+    }
+    return skinned.rebuilds;
+}
+
+}  // namespace
+
+FA_TEST(skin_matches_skin_zero_on_random_walk) {
+    for (double skin : {0.5, 1.0, 1.5}) {
+        run_skin(21, 150, {true, true, true}, 8.0, 0.3, {{0, 1, 2.64}, {2, 1, 2.64}, {0, 0, 4.5}},
+                 8, skin, 0.15, false);
+    }
+}
+
+FA_TEST(skin_matches_skin_zero_under_npt_cell_change) {
+    // Each frame rescales the cell by up to 3 %, the atoms with it, and moves
+    // them a little more: the strain term of the rebuild test is exercised.
+    for (double skin : {0.5, 1.5}) {
+        run_skin(22, 120, {true, true, true}, 7.0, 0.25, {{0, 1, 2.8}, {1, 2, 3.3}}, 10, skin, 0.3,
+                 false);
+    }
+}
+
+FA_TEST(skin_follows_cell_strain_with_no_atomic_motion) {
+    // The atoms only follow the cell (affine scaling, up to 20 % a frame, so the
+    // cell drifts by a lot over the batch): no atom moves relative to the cell, and
+    // the list is only right if the rebuild test sees the strain.
+    const std::size_t rebuilds = run_skin(27, 100, {true, true, true}, 6.0, 0.2,
+                                          {{0, 1, 2.6}, {1, 2, 2.9}}, 10, 0.5, 0.0, false, 0.2);
+    FA_CHECK(rebuilds >= 2);
+}
+
+FA_TEST(skin_matches_skin_zero_with_atoms_crossing_faces) {
+    run_skin(23, 120, {true, true, true}, 6.0, 0.2, {{0, 1, 2.6}, {1, 2, 2.9}}, 10, 1.0, 0.2, true);
+    run_skin(24, 100, {true, true, false}, 6.0, 0.2, {{0, 1, 2.6}, {0, 2, 3.0}}, 8, 0.5, 0.2, true);
+}
+
+FA_TEST(skin_rebuilds_when_atoms_move_far) {
+    // Steps of up to 1 A against a 0.5 A skin: most frames rebuild.
+    const std::size_t rebuilds = run_skin(25, 90, {true, true, true}, 6.0, 0.2,
+                                          {{0, 1, 2.6}, {1, 2, 2.9}}, 8, 0.5, 1.0, false);
+    FA_CHECK(rebuilds >= 4);
+}
+
+FA_TEST(skin_rejects_negative_skin) {
+    const std::vector<std::int32_t> kinds{0, 1};
+    const std::vector<double> positions(6, 0.0);
+    const std::vector<double> cells{4, 0, 0, 0, 4, 0, 0, 0, 4};
+    FA_CHECK_THROWS(neighbor_pairs_batch(kinds, {true, true, true}, {{0, 1, 2.0}}, positions.data(),
+                                         cells.data(), 1, -0.5),
                     std::invalid_argument);
 }
 
