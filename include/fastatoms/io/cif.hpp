@@ -14,7 +14,9 @@
 /// the asymmetric-unit site it is an image of (under max_occupancy, the first
 /// row at that position). When the block has an `_atom_site_occupancy`
 /// column, info["occupancy"] maps each row ("0", "1", ...) to {symbol:
-/// occupancy} for every row at the same position, its own species first.
+/// occupancy} for every row sharing a position with it (any symmetry image
+/// within `merge_tolerance`), its own species first. As in ASE, a second row
+/// of the same symbol at the position overwrites the value of the first.
 
 #include <string>
 #include <string_view>

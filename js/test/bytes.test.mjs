@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { init, formats, read, readAll } from "../dist/index.js";
+import { requireModule } from "../dist/module.js";
 import { REPO_DATA } from "./helpers.mjs";
 
 await init();
@@ -168,4 +169,28 @@ test("empty bytes behave like the empty string", () => {
     outcome(() => readAll(new Uint8Array(0), { format: "xyz" })),
     outcome(() => readAll("", { format: "xyz" })),
   );
+});
+
+test("bytes that are a view into the wasm heap survive a memory growth", { skip: !has("xyz") }, () => {
+  // A real heap block, large enough that copying it again must grow the memory,
+  // which detaches every view of the old buffer (including this input).
+  const mod = requireModule();
+  const text = utf8("1\nfrom the heap\nH 0 0 0\n");
+  const n = 24 * 1024 * 1024;
+  const ptr = mod._malloc(n);
+  assert.ok(ptr > 0);
+  try {
+    const view = new Uint8Array(mod.HEAP8.buffer, ptr, n);
+    view.fill(0x0a);
+    view.set(text);
+    const before = mod.HEAP8.buffer.byteLength;
+    const frames = readAll(view, { format: "xyz" });
+    assert.ok(mod.HEAP8.buffer.byteLength > before, "the read should have grown the memory");
+    assert.equal(frames.length, 1);
+    assert.deepEqual(frames[0].getChemicalSymbols(), ["H"]);
+    assert.equal(frames[0].info.comment, "from the heap");
+    frames[0].dispose();
+  } finally {
+    mod._free(ptr);
+  }
 });

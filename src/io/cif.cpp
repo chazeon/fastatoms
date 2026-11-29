@@ -443,34 +443,51 @@ Atoms build_atoms(const std::vector<Entry>& entries, const Cell& cell) {
 }
 
 /// ASE's info["occupancy"]: for each asymmetric-unit row (key: the row index
-/// as text), the species of every row at the same position (within
-/// `tolerance`, before symmetry expansion), its own first, then the others
-/// in row order. Atoms find their row through the spacegroup_kinds array.
-Value occupancy_info(const gm::SmallStructure& st, const Cell& cell, double tolerance) {
-    PointIndex index(cell, tolerance);
-    std::vector<std::size_t> group(st.sites.size());
-    std::vector<std::vector<std::size_t>> members;
-    for (std::size_t row = 0; row < st.sites.size(); ++row) {
-        const gm::Fractional& g = st.sites[row].fract;
-        const Vec3 f = wrap_unit(Vec3(g.x, g.y, g.z));
-        const std::optional<std::size_t> same = index.first_within(f);
-        if (same) {
-            group[row] = *same;
-        } else {
-            group[row] = index.add(f);
-            members.emplace_back();
+/// as text), the species of every row sharing a position with it, its own
+/// first, then the others in row order. Rows share a position when any of
+/// their symmetry images lie within `tolerance` of each other: the same
+/// grouping the max_occupancy merge uses, so an atom's species is always in
+/// the entry of its spacegroup_kinds row.
+Value occupancy_info(const gm::SmallStructure& st, const std::vector<Entry>& images, const Cell& cell,
+                     double tolerance) {
+    const std::size_t n_rows = st.sites.size();
+    std::vector<std::size_t> parent(n_rows);
+    for (std::size_t r = 0; r < n_rows; ++r) {
+        parent[r] = r;
+    }
+    const auto root = [&](std::size_t r) {
+        while (parent[r] != r) {
+            parent[r] = parent[parent[r]];
+            r = parent[r];
         }
-        members[group[row]].push_back(row);
+        return r;
+    };
+    PointIndex index(cell, tolerance);
+    std::vector<std::size_t> row_of_point;
+    for (const Entry& e : images) {
+        const auto row = static_cast<std::size_t>(e.site);
+        if (const std::optional<std::size_t> same = index.first_within(e.fract)) {
+            const std::size_t a = root(row_of_point[*same]);
+            const std::size_t b = root(row);
+            parent[std::max(a, b)] = std::min(a, b);
+        } else {
+            index.add(e.fract);
+            row_of_point.push_back(row);
+        }
+    }
+    std::vector<std::vector<std::size_t>> members(n_rows);
+    for (std::size_t r = 0; r < n_rows; ++r) {
+        members[root(r)].push_back(r);
     }
     Value::Map out;
-    out.reserve(st.sites.size());
-    for (std::size_t row = 0; row < st.sites.size(); ++row) {
+    out.reserve(n_rows);
+    for (std::size_t row = 0; row < n_rows; ++row) {
         Value species{Value::Map{}};
         auto put = [&](std::size_t r) {
             species[std::string(symbol_from_number(atomic_number(st.sites[r])))] = Value(st.sites[r].occ);
         };
         put(row);
-        for (std::size_t other : members[group[row]]) {
+        for (std::size_t other : members[root(row)]) {
             if (other != row) {
                 put(other);
             }
@@ -598,14 +615,18 @@ std::vector<Atoms> read_cif(std::string_view text, const CifReadOptions& options
                 throw FormatError("cif: block '" + block.name + "' has a singular cell");
             }
             const gm::GroupOps gops = space_group_ops(st);
-            std::vector<Entry> entries =
-                apply_disorder(expand_block(st, gops, cell, options.merge_tolerance),
-                               options.disorder, cell, options.merge_tolerance);
+            std::vector<Entry> images = expand_block(st, gops, cell, options.merge_tolerance);
+            // As ASE: only when the file has an occupancy column.
+            Value occupancy;
+            if (block.find_values("_atom_site_occupancy")) {
+                occupancy = occupancy_info(st, images, cell, options.merge_tolerance);
+            }
+            const std::vector<Entry> entries =
+                apply_disorder(std::move(images), options.disorder, cell, options.merge_tolerance);
 
             Atoms atoms = build_atoms(entries, cell);
-            // As ASE: only when the file has an occupancy column.
-            if (block.find_values("_atom_site_occupancy")) {
-                atoms.info()["occupancy"] = occupancy_info(st, cell, options.merge_tolerance);
+            if (!occupancy.is_null()) {
+                atoms.info()["occupancy"] = std::move(occupancy);
             }
             if (!st.spacegroup_hm.empty()) {
                 atoms.info()["spacegroup"] = Value(st.spacegroup_hm);

@@ -31,6 +31,10 @@ constexpr double kSearchRelTol = 1e-10;
 /// far outside the cell) are computed on demand.
 constexpr std::size_t kMaxShiftTable = 4096;
 
+/// Largest per-kind bin table (entries). It has one run per (kind, bin), and
+/// size_t is 32 bits in wasm, so the size is checked in 64 bits against this.
+constexpr std::uint64_t kMaxBinTable = std::uint64_t{1} << 28;
+
 /// Largest |fractional coordinate| accepted, so that every int conversion of a
 /// wrap count or a bin index is in range.
 constexpr double kMaxFractional = 1e6;
@@ -56,6 +60,9 @@ struct Plan {
     std::vector<SlotPair> pairs;
     double cutoff_max{0.0};
     double skin{0.0};
+    /// The skin a reused list can rely on: min over pairs of (cutoff + skin) -
+    /// cutoff as stored, which rounding can make smaller than `skin`.
+    double skin_usable{0.0};
 };
 
 /// A pair kept by a full search for the frames that reuse it. `S` is the image
@@ -266,7 +273,13 @@ void reset_shifts(Geometry& g, const Mat3& cell, const Ints3& lo, const Ints3& h
 /// is smaller than the cutoff.
 void build_cells(const Plan& plan, const Mat3& cell, Geometry& g) {
     const double c_search = (plan.cutoff_max + plan.skin) * (1.0 + kSearchRelTol);
-    const int cap = static_cast<int>(std::cbrt(4.0 * static_cast<double>(plan.used_atoms.size()))) + 1;
+    // About 4 bins per atom, but with many kinds fewer: the table has a run
+    // per (kind, bin), so its size stays near 16 entries per atom. Larger bins
+    // only cost speed, never pairs.
+    const double used = static_cast<double>(plan.used_atoms.size());
+    const double slots = static_cast<double>(std::max<std::size_t>(1, plan.atoms_of_slot.size()));
+    const double target_bins = std::max(1.0, std::min(4.0 * used, 16.0 * used / slots));
+    const int cap = static_cast<int>(std::cbrt(target_bins)) + 1;
 
     Doubles3 fmin{}, fmax{};
     fmin.fill(std::numeric_limits<double>::infinity());
@@ -314,6 +327,9 @@ void build_cells(const Plan& plan, const Mat3& cell, Geometry& g) {
     // Counting sort of the used atoms by (slot, bin).
     const std::size_t nbins = static_cast<std::size_t>(g.nb[0]) * g.nb[1] * g.nb[2];
     const std::size_t n_slots = plan.atoms_of_slot.size();
+    if (static_cast<std::uint64_t>(n_slots) * nbins + 1 > kMaxBinTable) {
+        frame_error(g.frame, "too many listed kinds for the bin table; list fewer kinds");
+    }
     g.start.assign(n_slots * nbins + 1, 0);
     for (const int i : plan.used_atoms) {
         ++g.start[static_cast<std::size_t>(plan.slot_of_atom[i]) * nbins + bin_index(g, g.bin[i]) + 1];
@@ -434,6 +450,7 @@ void cell_search(const Plan& plan, const Mat3& cell, const double* x, const Geom
 
     g.drift.resize(plan.n_atoms);
     double max_u = 0.0;
+    double scale = 1.0;  ///< largest |fractional coordinate| + 1, either frame
     for (const int i : plan.used_atoms) {
         Ints3 K{};
         Doubles3 df{};
@@ -449,8 +466,17 @@ void cell_search(const Plan& plan, const Mat3& cell, const double* x, const Geom
         g.drift[i] = K;
         const Vec3 u = df[0] * g.box.row(0) + df[1] * g.box.row(1) + df[2] * g.box.row(2);
         max_u = std::max(max_u, u.norm());
+        for (std::size_t k = 0; k < 3; ++k) {
+            scale = std::max(scale, std::abs(g.raw[i][k]) + std::abs(ref.raw[i][k]) + 1.0);
+        }
     }
-    return 2.0 * max_u + strain * (plan.cutoff_max + plan.skin) > plan.skin;
+    // Distances carry rounding errors of a few ulps of the coordinates and of
+    // the image shifts, so the skin the bound may use is reduced by a margin.
+    const double extent = scale * (g.box.row(0).norm() + g.box.row(1).norm() + g.box.row(2).norm() +
+                                   ref.box.row(0).norm() + ref.box.row(1).norm() + ref.box.row(2).norm()) +
+                          plan.cutoff_max + plan.skin;
+    const double margin = 64.0 * std::numeric_limits<double>::epsilon() * extent;
+    return 2.0 * max_u + strain * (plan.cutoff_max + plan.skin) > plan.skin_usable - margin;
 }
 
 /// Re-measures the candidates of the build frame in this frame. The image of
@@ -553,6 +579,10 @@ NeighborBatch neighbor_pairs_batch(const std::vector<std::int32_t>& kinds, const
     for (const auto& [key, cutoff] : merged) {
         plan.pairs.push_back({slot_of(key.first), slot_of(key.second), cutoff});
         plan.cutoff_max = std::max(plan.cutoff_max, cutoff);
+    }
+    plan.skin_usable = skin;
+    for (const SlotPair& pair : plan.pairs) {
+        plan.skin_usable = std::min(plan.skin_usable, (pair.cutoff + skin) - pair.cutoff);
     }
 
     NeighborBatch out;

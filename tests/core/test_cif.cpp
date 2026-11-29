@@ -243,6 +243,30 @@ FA_TEST(cif_occupancy_info_matches_ase) {
     FA_CHECK(all.info().find("occupancy") != nullptr);
 }
 
+// Rows that coincide only through a symmetry image (P-1: x = 0.25 and 0.75)
+// are one site: the kept atom's species is in its row's entry.
+FA_TEST(cif_occupancy_info_groups_symmetry_images) {
+    const std::string text =
+        "data_x\n_cell_length_a 10\n_cell_length_b 10\n_cell_length_c 10\n"
+        "_cell_angle_alpha 90\n_cell_angle_beta 90\n_cell_angle_gamma 90\n"
+        "_space_group_IT_number 2\nloop_\n_atom_site_label\n_atom_site_type_symbol\n"
+        "_atom_site_fract_x\n_atom_site_fract_y\n_atom_site_fract_z\n_atom_site_occupancy\n"
+        "Na1 Na 0.25 0 0 0.4\nK1 K 0.75 0 0 0.6\n";
+    CifReadOptions options;
+    options.disorder = CifDisorder::MaxOccupancy;
+    const Atoms atoms = read_cif(text, options).at(0);
+    FA_CHECK(atoms.size() == 2);
+    const Value& occ = *atoms.info().find("occupancy");
+    const auto& kinds = atoms.int_array("spacegroup_kinds").data;
+    for (std::size_t i = 0; i < atoms.size(); ++i) {
+        FA_CHECK(atoms.numbers()[i] == 19);
+        const Value* row = occ.find(std::to_string(kinds[i]));
+        FA_CHECK(row != nullptr && row->find("K") != nullptr && row->find("Na") != nullptr);
+    }
+    FA_CHECK(occ.find("0")->as_map().at(0).first == "Na");
+    FA_CHECK(occ.find("1")->as_map().at(0).first == "K");
+}
+
 FA_TEST(cif_disorder_error) {
     CifReadOptions options;
     options.disorder = CifDisorder::Error;

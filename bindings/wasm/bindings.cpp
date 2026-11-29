@@ -463,16 +463,47 @@ val uint32_copy(const std::uint32_t* data, std::size_t n) {
     return out;
 }
 
-/// Copies a typed array of `n` elements (the JS side checks the type and the
-/// length) into a vector with one call, not one call per element.
+/// A JS array or typed array to copy into the heap, prepared before anything
+/// is allocated.
+///
+/// A typed array may be a view into this module's own memory (for example a
+/// subarray of HEAPU8). An allocation that grows the memory detaches such a
+/// view, so it is read by its heap address, which stays valid across growth.
+/// A heap view of another element size is copied out of the heap first.
+struct Source {
+    val arr;
+    std::uintptr_t heap_address{0};
+    bool on_heap{false};
+};
+
 template <typename T>
-std::vector<T> typed_copy_in(const val& arr, std::size_t n) {
-    std::vector<T> out(n);
-    if (n > 0) {
-        val dest = val(typed_memory_view(n, out.data()));
-        dest.call<void>("set", arr);
+Source prepare_source(const val& arr) {
+    Source src{arr};
+    const val buffer = arr["buffer"];
+    if (buffer.isUndefined() || !buffer.strictlyEquals(val::module_property("HEAP8")["buffer"])) {
+        return src;
     }
-    return out;
+    if (arr["BYTES_PER_ELEMENT"].as<std::size_t>() == sizeof(T)) {
+        src.on_heap = true;
+        src.heap_address = arr["byteOffset"].as<std::uintptr_t>();
+    } else {
+        src.arr = arr.call<val>("slice");
+    }
+    return src;
+}
+
+/// Copies `n` elements into `dest`, allocated after `prepare_source`.
+template <typename T>
+void copy_in(const Source& src, T* dest, std::size_t n) {
+    if (n == 0) {
+        return;
+    }
+    if (src.on_heap) {
+        std::memcpy(dest, reinterpret_cast<const void*>(src.heap_address), n * sizeof(T));
+    } else {
+        // The view on `dest` is taken after the allocation, so it is live.
+        val(typed_memory_view(n, dest)).call<void>("set", src.arr);
+    }
 }
 
 val string_list(const std::vector<std::string>& items) {
@@ -710,13 +741,10 @@ fa::Atoms read_js(const std::string& text, const std::string& format, const std:
 /// The bytes of a Uint8Array, copied once into a heap buffer this side owns
 /// (freed on return, also on error). No UTF-16 string is made on either side.
 std::string bytes_in(const val& bytes) {
+    const Source src = prepare_source<unsigned char>(bytes);
     const std::size_t n = js_length(bytes);
     std::string buffer(n, '\0');
-    if (n > 0) {
-        // The view is taken after the allocation, so a memory growth cannot detach it.
-        val dest = val(typed_memory_view(n, reinterpret_cast<unsigned char*>(buffer.data())));
-        dest.call<void>("set", bytes);
-    }
+    copy_in(src, reinterpret_cast<unsigned char*>(buffer.data()), n);
     return buffer;
 }
 
@@ -828,11 +856,23 @@ val neighbor_batch_js(const val& kinds, const val& pbc, const val& pair_kinds, c
         if (js_length(cells) != 9 * n_frames) {
             throw std::invalid_argument("neighborListBatch: cells must hold n_frames * 9 values");
         }
-        const auto kind_v = typed_copy_in<std::int32_t>(kinds, n);
-        const auto pair_v = typed_copy_in<std::int32_t>(pair_kinds, 2 * np);
-        const auto cutoff_v = typed_copy_in<double>(cutoffs, np);
-        const auto pos_v = typed_copy_in<double>(positions, 3 * n * n_frames);
-        const auto cell_v = typed_copy_in<double>(cells, 9 * n_frames);
+        // Every source is prepared before the first allocation, which could
+        // grow the memory and detach a later input that is a heap view.
+        const Source kind_src = prepare_source<std::int32_t>(kinds);
+        const Source pair_src = prepare_source<std::int32_t>(pair_kinds);
+        const Source cutoff_src = prepare_source<double>(cutoffs);
+        const Source pos_src = prepare_source<double>(positions);
+        const Source cell_src = prepare_source<double>(cells);
+        std::vector<std::int32_t> kind_v(n);
+        copy_in(kind_src, kind_v.data(), n);
+        std::vector<std::int32_t> pair_v(2 * np);
+        copy_in(pair_src, pair_v.data(), 2 * np);
+        std::vector<double> cutoff_v(np);
+        copy_in(cutoff_src, cutoff_v.data(), np);
+        std::vector<double> pos_v(3 * n * n_frames);
+        copy_in(pos_src, pos_v.data(), 3 * n * n_frames);
+        std::vector<double> cell_v(9 * n_frames);
+        copy_in(cell_src, cell_v.data(), 9 * n_frames);
 
         std::vector<fa::KindPair> pairs(np);
         for (std::size_t p = 0; p < np; ++p) {

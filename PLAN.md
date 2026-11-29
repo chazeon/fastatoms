@@ -240,7 +240,8 @@ line). Read into `velocities`.
 - Labels are kept (`Fe1`).
 - Occupancy is kept as `occupancy`.
 - ASE's `info["occupancy"]` (only when the file has an occupancy column: row
-  index as text → {symbol: occupancy} of every row at that position, own first)
+  index as text → {symbol: occupancy} of every row sharing a position with it
+  through any symmetry image, own first; a repeated symbol overwrites, as ASE)
   and the `spacegroup_kinds` int array linking each atom to its row.
 - **Disorder policy option:** `keep_all` (default), `max_occupancy` (one atom
   per site), `error`.

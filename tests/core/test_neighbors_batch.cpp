@@ -422,4 +422,48 @@ FA_TEST(batch_wide_wraps_match_reference) {
     check_frame(out, 0, expect);
 }
 
+FA_TEST(skin_below_the_cutoff_ulp_still_finds_every_pair) {
+    // cutoff + skin rounds to the cutoff, so the stored list has no skin at
+    // all: a pair at d = 1 - 1 ulp in frame 1 must still be found.
+    const std::vector<std::int32_t> kinds{0, 0};
+    const std::vector<double> positions{0x1p-54, 0, 0, 1, 0, 0, 0x1p-54 + 0x1p-106, 0, 0, 1, 0, 0};
+    const std::vector<double> cells(18, 0.0);
+    const NeighborBatch plain =
+        neighbor_pairs_batch(kinds, {false, false, false}, {{0, 0, 1.0}}, positions.data(), cells.data(), 2);
+    const NeighborBatch skinned = neighbor_pairs_batch(kinds, {false, false, false}, {{0, 0, 1.0}},
+                                                       positions.data(), cells.data(), 2, 0x1p-55);
+    FA_CHECK(plain.offsets == skinned.offsets);
+    FA_CHECK(plain.d == skinned.d);
+}
+
+FA_TEST(batch_many_kinds_bounds_the_bin_table) {
+    // 2000 listed kinds over 4000 atoms: the per-kind bin table would be
+    // 2000 x 16000 entries at 4 bins per atom; the bins shrink instead, and
+    // the pairs are unchanged.
+    const Mat3 cell_m{20.0, 0.0, 0.0, 0.0, 20.0, 0.0, 0.0, 0.0, 20.0};
+    const Cell cell(cell_m, {true, true, true});
+    std::mt19937 rng(7);
+    std::uniform_real_distribution<double> u(0.0, 20.0);
+    const std::size_t n = 4000;
+    std::vector<std::int32_t> kinds(n);
+    std::vector<double> positions(3 * n);
+    for (std::size_t i = 0; i < n; ++i) {
+        kinds[i] = static_cast<std::int32_t>(i % 2000);
+        for (std::size_t k = 0; k < 3; ++k) {
+            positions[3 * i + k] = u(rng);
+        }
+    }
+    std::vector<KindPair> pairs;
+    for (std::int32_t k = 0; k < 2000; ++k) {
+        pairs.push_back({k, k, 12.0});
+    }
+    pairs.push_back({0, 1, 9.0});
+    std::vector<double> cells(cell_m.m.begin(), cell_m.m.end());
+    const NeighborBatch out = neighbor_pairs_batch(kinds, {true, true, true}, pairs, positions.data(),
+                                                   cells.data(), 1);
+    const std::vector<Entry> expect = reference_frame(kinds, cell, positions, pairs);
+    FA_CHECK(!expect.empty());
+    check_frame(out, 0, expect);
+}
+
 FA_TEST_MAIN()

@@ -61,6 +61,10 @@ io.write(frames, { format: "cif" });                // list: xyz, extxyz, cif
   A File supplies its name for the format guess. Bytes are not decoded: they
   are copied once into the wasm heap and parsed there, so prefer them over a
   `TextDecoder` string for large inputs (the same holds for `read`/`readAll`).
+  Bytes must be valid UTF-8: invalid sequences reach the parser as they are,
+  where a decoded string would have turned them into U+FFFD. The bytes may be
+  a view into the module's own memory (from the exported `_malloc`, freed with
+  `_free`), so a caller can fill the heap directly and skip one copy of its own.
 - `index`: `undefined` or `null` is the last frame; an integer (or integer
   string) is one frame, negatives count from the end; a slice string (`":"`,
   `"::2"`, `"-3:"`, `"1:5"`) gives `Atoms[]`. The return type follows `index`.
