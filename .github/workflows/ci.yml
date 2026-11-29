@@ -49,15 +49,30 @@ jobs:
           key: deps-${{ runner.os }}-${{ hashFiles('cmake/Dependencies.cmake') }}
 
       - name: Configure C++ with tests
+        id: configure
         run: |
+          set -o pipefail
           cmake -S . -B build/cpp \
             -DCMAKE_BUILD_TYPE=Release \
             -DFASTATOMS_BUILD_TESTS=ON \
             -DFASTATOMS_BUILD_PYTHON=OFF \
-            -DFETCHCONTENT_BASE_DIR="$FETCHCONTENT_DIR"
+            -DFETCHCONTENT_BASE_DIR="$FETCHCONTENT_DIR" 2>&1 | tee "$RUNNER_TEMP/configure.log"
+
+      # Job logs need auth to read, but annotations are public: a failed step's
+      # errors and log tail are copied into annotations by scripts/ci-annotate.sh.
+      - name: Annotate configure failure
+        if: ${{ failure() && steps.configure.outcome == 'failure' }}
+        run: scripts/ci-annotate.sh "$RUNNER_TEMP/configure.log" configure
 
       - name: Build C++
-        run: cmake --build build/cpp --parallel
+        id: build
+        run: |
+          set -o pipefail
+          cmake --build build/cpp --parallel 2>&1 | tee "$RUNNER_TEMP/build.log"
+
+      - name: Annotate build failure
+        if: ${{ failure() && steps.build.outcome == 'failure' }}
+        run: scripts/ci-annotate.sh "$RUNNER_TEMP/build.log" "Build C++"
 
       - name: ctest (default fuzz seeds)
         run: ctest --test-dir build/cpp --output-on-failure -j "$(nproc)"
@@ -69,13 +84,20 @@ jobs:
           cache-dependency-glob: uv.lock
 
       - name: uv sync (builds the extension with the dev group)
+        id: uv
         env:
           # Point at the sources the C++ step already fetched into FETCHCONTENT_DIR,
           # not at FETCHCONTENT_BASE_DIR: the wheel's CMake would run a FetchContent
           # sub-build in that directory with Ninja, which clashes with the Makefile
           # sub-build from the C++ configure ("does not match the generator used previously").
           SKBUILD_CMAKE_DEFINE: FASTATOMS_GEMMI_SOURCE_DIR=${{ env.FETCHCONTENT_DIR }}/gemmi-src;FASTATOMS_VESIN_SOURCE_DIR=${{ env.FETCHCONTENT_DIR }}/vesin-src;FASTATOMS_SPGLIB_SOURCE_DIR=${{ env.FETCHCONTENT_DIR }}/spglib-src
-        run: uv sync --locked
+        run: |
+          set -o pipefail
+          uv sync --locked 2>&1 | tee "$RUNNER_TEMP/uv.log"
+
+      - name: Annotate uv sync failure
+        if: ${{ failure() && steps.uv.outcome == 'failure' }}
+        run: scripts/ci-annotate.sh "$RUNNER_TEMP/uv.log" "uv sync"
 
       - name: Python gate (ruff, mypy --strict, pytest)
         run: scripts/check-python.sh
@@ -101,15 +123,30 @@ jobs:
           key: deps-${{ runner.os }}-${{ hashFiles('cmake/Dependencies.cmake') }}
 
       - name: Configure C++ with tests
+        id: configure
         run: |
+          set -o pipefail
           cmake -S . -B build/cpp \
             -DCMAKE_BUILD_TYPE=Release \
             -DFASTATOMS_BUILD_TESTS=ON \
             -DFASTATOMS_BUILD_PYTHON=OFF \
-            -DFETCHCONTENT_BASE_DIR="$FETCHCONTENT_DIR"
+            -DFETCHCONTENT_BASE_DIR="$FETCHCONTENT_DIR" 2>&1 | tee "$RUNNER_TEMP/configure.log"
+
+      # Job logs need auth to read, but annotations are public: a failed step's
+      # errors and log tail are copied into annotations by scripts/ci-annotate.sh.
+      - name: Annotate configure failure
+        if: ${{ failure() && steps.configure.outcome == 'failure' }}
+        run: scripts/ci-annotate.sh "$RUNNER_TEMP/configure.log" configure
 
       - name: Build C++
-        run: cmake --build build/cpp --parallel
+        id: build
+        run: |
+          set -o pipefail
+          cmake --build build/cpp --parallel 2>&1 | tee "$RUNNER_TEMP/build.log"
+
+      - name: Annotate build failure
+        if: ${{ failure() && steps.build.outcome == 'failure' }}
+        run: scripts/ci-annotate.sh "$RUNNER_TEMP/build.log" "Build C++"
 
       - name: ctest (default fuzz seeds)
         run: ctest --test-dir build/cpp --output-on-failure -j "$(sysctl -n hw.ncpu)"
@@ -121,13 +158,20 @@ jobs:
           cache-dependency-glob: uv.lock
 
       - name: uv sync (builds the extension with the dev group)
+        id: uv
         env:
           # Point at the sources the C++ step already fetched into FETCHCONTENT_DIR,
           # not at FETCHCONTENT_BASE_DIR: the wheel's CMake would run a FetchContent
           # sub-build in that directory with Ninja, which clashes with the Makefile
           # sub-build from the C++ configure ("does not match the generator used previously").
           SKBUILD_CMAKE_DEFINE: FASTATOMS_GEMMI_SOURCE_DIR=${{ env.FETCHCONTENT_DIR }}/gemmi-src;FASTATOMS_VESIN_SOURCE_DIR=${{ env.FETCHCONTENT_DIR }}/vesin-src;FASTATOMS_SPGLIB_SOURCE_DIR=${{ env.FETCHCONTENT_DIR }}/spglib-src
-        run: uv sync --locked
+        run: |
+          set -o pipefail
+          uv sync --locked 2>&1 | tee "$RUNNER_TEMP/uv.log"
+
+      - name: Annotate uv sync failure
+        if: ${{ failure() && steps.uv.outcome == 'failure' }}
+        run: scripts/ci-annotate.sh "$RUNNER_TEMP/uv.log" "uv sync"
 
       - name: pytest
         run: uv run pytest tests/py -q
