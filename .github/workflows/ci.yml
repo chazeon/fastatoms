@@ -1,0 +1,197 @@
+# SPDX-License-Identifier: MIT
+#
+# CI for the C++ core, the Python bindings, the ASE I/O compatibility run and
+# the WASM/npm package. The long fuzz run is manual or weekly only.
+
+name: ci
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 6 * * 1"   # Mondays, 06:17 UTC
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Python for uv. pyproject.toml says requires-python >=3.10 and ruff targets
+  # py311; 3.11 is the lowest version that both allow.
+  PYTHON_VERSION: "3.11"
+  # CMake fetches gemmi, vesin, spglib and pybind11 into this directory, so one
+  # cache serves every job that builds the core.
+  FETCHCONTENT_DIR: ${{ github.workspace }}/.deps
+
+jobs:
+  cpp-python:
+    name: C++ and Python (ubuntu)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache FetchContent downloads
+        uses: actions/cache@v4
+        with:
+          path: .deps
+          key: deps-${{ runner.os }}-${{ hashFiles('cmake/Dependencies.cmake') }}
+
+      - name: Configure C++ with tests
+        run: |
+          cmake -S . -B build/cpp \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DFASTATOMS_BUILD_TESTS=ON \
+            -DFASTATOMS_BUILD_PYTHON=OFF \
+            -DFETCHCONTENT_BASE_DIR="$FETCHCONTENT_DIR"
+
+      - name: Build C++
+        run: cmake --build build/cpp --parallel
+
+      - name: ctest (default fuzz seeds)
+        run: ctest --test-dir build/cpp --output-on-failure -j "$(nproc)"
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: uv sync (builds the extension with the dev group)
+        env:
+          SKBUILD_CMAKE_DEFINE: FETCHCONTENT_BASE_DIR=${{ env.FETCHCONTENT_DIR }}
+        run: uv sync --locked
+
+      - name: Python gate (ruff, mypy --strict, pytest)
+        run: scripts/check-python.sh
+
+      - name: ASE I/O compatibility (read, write, both)
+        # run.sh with no mode argument swallows failures (`|| true`), so each
+        # mode runs on its own here and a failing mode fails the job.
+        run: |
+          tests/ase_compat/run.sh read
+          tests/ase_compat/run.sh write
+          tests/ase_compat/run.sh both
+
+  macos:
+    name: C++ and pytest (macOS)
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache FetchContent downloads
+        uses: actions/cache@v4
+        with:
+          path: .deps
+          key: deps-${{ runner.os }}-${{ hashFiles('cmake/Dependencies.cmake') }}
+
+      - name: Configure C++ with tests
+        run: |
+          cmake -S . -B build/cpp \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DFASTATOMS_BUILD_TESTS=ON \
+            -DFASTATOMS_BUILD_PYTHON=OFF \
+            -DFETCHCONTENT_BASE_DIR="$FETCHCONTENT_DIR"
+
+      - name: Build C++
+        run: cmake --build build/cpp --parallel
+
+      - name: ctest (default fuzz seeds)
+        run: ctest --test-dir build/cpp --output-on-failure -j "$(sysctl -n hw.ncpu)"
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: uv sync (builds the extension with the dev group)
+        env:
+          SKBUILD_CMAKE_DEFINE: FETCHCONTENT_BASE_DIR=${{ env.FETCHCONTENT_DIR }}
+        run: uv sync --locked
+
+      - name: pytest
+        run: uv run pytest tests/py -q
+
+  wasm-js:
+    name: WASM and npm package (ubuntu)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Emscripten 7.0.1 (cached)
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: "7.0.1"
+          actions-cache-folder: emsdk-cache
+
+      - name: Node LTS
+        uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: npm
+          cache-dependency-path: js/package-lock.json
+
+      - name: Ninja (build-wasm.sh uses -G Ninja)
+        run: which ninja || sudo apt-get install -y ninja-build
+
+      - name: Cache FetchContent downloads
+        uses: actions/cache@v4
+        with:
+          path: .deps
+          key: deps-${{ runner.os }}-${{ hashFiles('cmake/Dependencies.cmake') }}
+
+      - name: npm ci
+        working-directory: js
+        run: npm ci
+
+      # Each preset wipes js/dist/wasm, so --full goes last and the tests
+      # below run against the full build.
+      - name: Build WASM (minimal, gemmy, full)
+        working-directory: js
+        run: |
+          bash scripts/build-wasm.sh --minimal -DFETCHCONTENT_BASE_DIR="$FETCHCONTENT_DIR"
+          bash scripts/build-wasm.sh --gemmy -DFETCHCONTENT_BASE_DIR="$FETCHCONTENT_DIR"
+          bash scripts/build-wasm.sh --full -DFETCHCONTENT_BASE_DIR="$FETCHCONTENT_DIR"
+
+      - name: npm run check
+        working-directory: js
+        run: npm run check
+
+      - name: npm test
+        working-directory: js
+        run: npm test
+
+  fuzz-long:
+    name: Long neighbour-batch fuzz
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache FetchContent downloads
+        uses: actions/cache@v4
+        with:
+          path: .deps
+          key: deps-${{ runner.os }}-${{ hashFiles('cmake/Dependencies.cmake') }}
+
+      - name: Configure and build the fuzz target
+        run: |
+          cmake -S . -B build/cpp \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DFASTATOMS_BUILD_TESTS=ON \
+            -DFASTATOMS_BUILD_PYTHON=OFF \
+            -DFETCHCONTENT_BASE_DIR="$FETCHCONTENT_DIR"
+          cmake --build build/cpp --parallel --target test_neighbors_batch_fuzz
+
+      - name: ctest, 5000 seeds
+        env:
+          FASTATOMS_FUZZ_SEEDS: "5000"
+        run: ctest --test-dir build/cpp -R '^test_neighbors_batch_fuzz$' --output-on-failure
