@@ -16,7 +16,12 @@
 include(FetchContent)
 
 set(FASTATOMS_GEMMI_TAG "v0.7.5" CACHE STRING "gemmi git tag")
-set(FASTATOMS_VESIN_TAG "v0.6.2" CACHE STRING "vesin git tag")
+# vesin is pinned to an exact commit, f250237 (the v0.7.0-rc1 tag, dated
+# 2026-11-19). It is the newest tag containing every PR fastatoms relies on:
+# #128, #148, #160, #163, #172 and #191 (see PLAN.md, "vesin pin"). v0.6.3
+# lacks #191. A SHA is used rather than the tag name so the fetched tree
+# cannot move.
+set(FASTATOMS_VESIN_TAG "f250237c0f2b84a29ef688dfa70369aad069806c" CACHE STRING "vesin git commit (v0.7.0-rc1)")
 set(FASTATOMS_PYBIND11_TAG "v3.1.0" CACHE STRING "pybind11 git tag")
 set(FASTATOMS_SPGLIB_TAG "v2.8.0" CACHE STRING "spglib git tag")
 
@@ -58,8 +63,10 @@ if(FASTATOMS_WITH_NEIGHBORS)
     set(_v ${VESIN_DIR}/vesin/src)
     # vesin.cpp reports errors in vesin_free through std::cerr; one reachable
     # stream object pulls the whole iostream/locale machinery (~45 KB) into
-    # the WASM build. Compile a copy that uses fprintf instead. If upstream
-    # changes and the patch no longer applies, the original is used.
+    # the WASM build. Compile a copy that uses fprintf instead. rc1 still has
+    # these lines (vesin.cpp:208 and :211). The fork chazeon/vesin has no
+    # commit for this yet, so the patch stays local. If upstream changes and
+    # the patch no longer applies, the original is used.
     file(READ ${_v}/vesin.cpp _vesin_src)
     set(_vesin_patched "${_vesin_src}")
     string(REPLACE "#include <iostream>" "#include <cstdio>" _vesin_patched "${_vesin_patched}")
@@ -76,29 +83,17 @@ if(FASTATOMS_WITH_NEIGHBORS)
         set(_vesin_main ${CMAKE_CURRENT_BINARY_DIR}/vesin_patched/vesin.cpp)
         file(CONFIGURE OUTPUT ${_vesin_main} CONTENT "${_vesin_patched}" @ONLY)
     endif()
-    # cpu_cell_list.cpp sizes its grid with a bin budget. When one axis is much
-    # longer than the rest (a 200000 x 2 x 2 box), the rescaling truncates the
-    # short axes to zero bins and add_point divides by zero. Clamp every axis to
-    # at least one bin. The same failure is fixed upstream in v0.7.0-rc1.
-    file(READ ${_v}/cpu_cell_list.cpp _cells_src)
-    set(_cells_patched "${_cells_src}")
-    string(REPLACE "n_cells[0] = std::trunc(ratio_x_y * n_cells[1]);"
-                   "n_cells[0] = std::trunc(ratio_x_y * n_cells[1]);\n        // fastatoms: keep one bin per axis\n        for (size_t d = 0; d < 3; d++) {\n            n_cells[d] = std::max(1.0, n_cells[d]);\n        }"
-                   _cells_patched "${_cells_patched}")
-    string(FIND "${_cells_patched}" "fastatoms: keep one bin per axis" _cells_marker)
-    if(_cells_marker EQUAL -1)
-        message(WARNING "vesin: could not patch the cell-list bin budget; using the original cpu_cell_list.cpp")
-        set(_cells_main ${_v}/cpu_cell_list.cpp)
-    else()
-        set(_cells_main ${CMAKE_CURRENT_BINARY_DIR}/vesin_patched/cpu_cell_list.cpp)
-        file(CONFIGURE OUTPUT ${_cells_main} CONTENT "${_cells_patched}" @ONLY)
-    endif()
+    # The cell-list bin-budget patch of v0.6.2 (a 200000 x 2 x 2 box truncated
+    # short axes to zero bins) is gone: rc1 keeps every axis at >= 1 bin
+    # (cpu/cell_list.cpp:325 in fit_cells_in_budget, :469 in the per-axis
+    # clamp). Checked by the bump's bit-identity and degenerate-box tests.
     add_library(fastatoms_vesin STATIC
         ${_vesin_main}
-        ${_v}/threadpool.cpp
-        ${_cells_main}
-        ${_v}/verlet.cpp
-        ${_v}/vesin_cuda_stub.cpp)
+        ${_v}/cpu/neighbors.cpp
+        ${_v}/cpu/cell_list.cpp
+        ${_v}/cpu/verlet.cpp
+        ${_v}/cpu/threadpool.cpp
+        ${_v}/cuda/cuda_stub.cpp)
     target_include_directories(fastatoms_vesin SYSTEM PUBLIC ${VESIN_DIR}/vesin/include)
     target_include_directories(fastatoms_vesin PRIVATE ${_v})
     target_compile_features(fastatoms_vesin PUBLIC cxx_std_17)

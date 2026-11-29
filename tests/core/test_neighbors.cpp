@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <limits>
 #include <map>
@@ -802,6 +803,34 @@ FA_TEST(random_inputs_match_per_candidate_ase_displacement_bit_for_bit) {
             }
         }
         FA_CHECK(identical(half, matched, "half"));
+    }
+}
+
+FA_TEST(far_free_axis_coordinates_match_brute_force) {
+    // Two atoms, one at z = 0 and one at z = far, on a 10 x 10 x 30 cell with
+    // pbc T T F, T F F and F F F. vesin 0.6.2 and 0.6.3 give a free-axis row of
+    // length (extent + cutoff), which crashes with SIGFPE at coordinates near
+    // 1e6; the MAX_CELLS_PER_POINT cap of upstream commit 0c45dc1 (in v0.7.0-rc1)
+    // fixes it. FASTATOMS_FAR_CASE=<k> runs only case k (patterns outer, z
+    // inner, from 0), so that a crash can be attributed to one case.
+    const Mat3 cell = Mat3::diagonal(10.0, 10.0, 30.0);
+    const double zs[] = {0.0, 1e4, -1e4, 1e6, -1e6, 1e8, 1e100};
+    const Pbc patterns[] = {{{true, true, false}}, {{true, false, false}}, {{false, false, false}}};
+    const char* only = std::getenv("FASTATOMS_FAR_CASE");
+    int index = 0;
+    for (const Pbc& pbc : patterns) {
+        for (const double z : zs) {
+            const int k = index++;
+            if (only != nullptr && std::atoi(only) != k) {
+                continue;
+            }
+            const std::vector<double> pos{1.0, 1.0, 0.0, 1.5, 1.0, z};
+            const NeighborPairs got = run(pos, cell, pbc, 2.3);
+            char what[96];
+            std::snprintf(what, sizeof what, "far z=%g pbc=%d%d%d", z, pbc[0] ? 1 : 0,
+                          pbc[1] ? 1 : 0, pbc[2] ? 1 : 0);
+            expect_same_pairs(pairs_of(got), brute_force(pos, cell, pbc, 2.3), what);
+        }
     }
 }
 

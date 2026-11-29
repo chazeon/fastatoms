@@ -96,6 +96,30 @@ legacy, unbuilt:                    io/{parameters,yaml_input}, md/, optimize/, 
                                     python/, tests/cpp, tests/python
 ```
 
+### vesin pin (branch gemmy-fix-vesin-bump, NOT shipped)
+
+- **Pin:** commit `f250237c0f2b84a29ef688dfa70369aad069806c` (tag `v0.7.0-rc1`,
+  2026-11-19), fetched by exact SHA. It is the newest tag containing every PR
+  fastatoms relies on: #128, #148, #160, #163, #172 and #191. v0.6.3 lacks #191.
+  Pre-release tag. The SHA is used so the fetched tree cannot move.
+- **What the PRs do for us:** #128 and #163 bound free axes by the atom extent
+  (mixed pbc); #172 adapts Verlet to NPT strain; #148 and #160 add the skin;
+  #191 two-pass sorted output.
+- **Dropped patch:** the cell-list bin clamp of v0.6.2 (rc1 keeps every axis at
+  >= 1 bin: `cpu/cell_list.cpp:325` and `:469`).
+- **Kept patch:** `std::cerr` in `vesin_free` (rc1 `src/vesin.cpp:208,211`).
+  The fork `chazeon/vesin` has no commit for it. A fork commit is needed to
+  drop the local patch: in `src/vesin.cpp`, write the two `vesin_free` messages
+  with `fprintf(stderr, ...)` and replace `<iostream>` with `<cstdio>`. Upstream
+  issue: not filed.
+- **Blocker:** rc1 is not bit-identical to v0.6.2 for `neighbor_pairs`. Half
+  lists (`full=false`) keep the `i > j` orientation for bonds in 165 of the
+  1000 cases (the v0.6.2 output always has `i <= j`), and 4 cases choose a
+  different self-image orientation. Full lists with `sorted=false` differ only in
+  order (47 cases). Both builds match a brute-force search on 1007 cases.
+  Fixing this needs a canonicalisation step in `finalize_pairs` for the `i > j`
+  case; the self-image tie-break cannot be reproduced without v0.6.2's traversal.
+
 ## 4. Format edge cases (the checklist auditors verify)
 
 ### VASP POSCAR/CONTCAR (read + write)

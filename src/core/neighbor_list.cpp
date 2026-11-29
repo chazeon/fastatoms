@@ -306,8 +306,10 @@ NeighborPairs neighbor_pairs(const double* positions, std::size_t n, const Mat3&
     vopts.cutoff = search;
     vopts.full = options.full;
     vopts.sorted = false;  // finalize_pairs sorts by (i, j, S)
+    vopts.padded_to = 0;   // no padding: pairs are compacted below
     vopts.algorithm = VesinAutoAlgorithm;
-    vopts.skin = 0.0;
+    vopts.skin = 0.0;      // no Verlet caching: one list per call
+    vopts.pre_allocated_outputs = false;
 #if defined(__EMSCRIPTEN__)
     vopts.n_threads = 1;  // no pthreads in the default WASM build
 #else
@@ -320,9 +322,10 @@ NeighborPairs neighbor_pairs(const double* positions, std::size_t n, const Mat3&
     const auto* points = reinterpret_cast<const double (*)[3]>(search_positions);
     VesinList result;
     const char* error = nullptr;
-    const int status = vesin_neighbors(points, n, box_c, periodic_c, VesinDevice{VesinCPU, 0},
-                                       vopts, &result.list, &error);
-    if (status != EXIT_SUCCESS) {
+    const std::int32_t status = vesin_neighbors(points, n, box_c, periodic_c,
+                                                VesinDevice{VesinCPU, 0}, /*stream=*/nullptr,
+                                                vopts, &result.list, &error);
+    if (status != VESIN_SUCCESS) {
         throw std::runtime_error(std::string("neighbor_pairs: vesin failed: ") +
                                  (error != nullptr ? error : "unknown error"));
     }
