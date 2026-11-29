@@ -61,7 +61,11 @@ internals, `tests/`, private helpers) may change at any time.
   `repeat(reps)` (ASE order), `copy()`, `to_ase()`
   and `Atoms.from_ase(atoms)`.
 - `fastatoms.neighbor_list(quantities, atoms, cutoff)`: the pair set, `S`, `D` and
-  `d` of `ase.neighborlist.neighbor_list`, sorted by `(i, j, S)`.
+  `d` of `ase.neighborlist.neighbor_list`, sorted by `(i, j, S)`. Unlike ASE, it
+  refuses input whose search would not be bounded, raising `ValueError`:
+  non-finite or far-away coordinates, a cutoff spanning more than 16 cell
+  heights along a periodic axis (repeat the cell instead), and a predicted
+  output above 5e7 pairs.
 - `fastatoms.FormatError` (a `ValueError`) for every malformed or unsupported
   input.
 - Deliberate differences from ASE are listed in `tests/py/test_formats.py`
