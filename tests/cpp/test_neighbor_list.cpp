@@ -163,52 +163,6 @@ FA_TEST(matches_brute_force_for_a_slab) {
     FA_CHECK(to_set(build_neighbor_list(slab, cutoff)) == brute_force(slab, cutoff));
 }
 
-/// Atoms in small clusters spread over an open extent much longer than the
-/// cell, some outside the cell and some at negative coordinates. Each cluster is
-/// a few angstrom wide, so there are pairs in each one and none between them.
-Atoms spread_clusters(const Cell& cell, const std::array<bool, 3>& open, unsigned seed) {
-    std::mt19937 rng(seed);
-    std::uniform_real_distribution<double> unit(0.0, 1.0);
-    const double bases[3] = {-450.0, 0.0, 600.0};
-    std::vector<int> numbers;
-    std::vector<double> positions;
-    for (int a = 0; a < 12; ++a) {
-        for (std::size_t k = 0; k < 3; ++k) {
-            double x = cell.matrix()(k, k) * unit(rng);
-            if (open[k]) {
-                x = bases[a % 3] + 2.5 * unit(rng);
-            }
-            positions.push_back(x);
-        }
-        numbers.push_back(1);
-    }
-    return Atoms(std::move(numbers), std::move(positions), cell);
-}
-
-FA_TEST(matches_brute_force_for_a_slab_spread_far_along_the_open_axis) {
-    // The open axis is 30 A long, the atoms span about 1000 A of it. Searching
-    // the open axis cell by cell here costs far more than the pair search.
-    Cell cell = Cell::orthorhombic(8.0, 8.0, 30.0);
-    cell.set_pbc({true, true, false});
-    const Atoms slab = spread_clusters(cell, {false, false, true}, 101);
-    const double cutoff = 3.0;
-    const auto pairs = to_set(build_neighbor_list(slab, cutoff));
-    FA_CHECK(!pairs.empty());
-    FA_CHECK(pairs == brute_force(slab, cutoff));
-}
-
-FA_TEST(matches_brute_force_for_a_cell_with_two_open_axes_spread_far) {
-    // Two non-periodic axes, both spread far beyond the cell: the search used
-    // to scale with the product of their lengths in cells.
-    Cell cell = Cell::orthorhombic(30.0, 8.0, 8.0);
-    cell.set_pbc({true, false, false});
-    const Atoms rod = spread_clusters(cell, {false, true, true}, 103);
-    const double cutoff = 3.0;
-    const auto pairs = to_set(build_neighbor_list(rod, cutoff));
-    FA_CHECK(!pairs.empty());
-    FA_CHECK(pairs == brute_force(rod, cutoff));
-}
-
 FA_TEST(matches_brute_force_for_an_isolated_molecule) {
     Atoms cluster = random_structure(3, Cell::cubic(10.0), 53);
     cluster.set_pbc(false);

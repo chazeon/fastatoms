@@ -82,6 +82,68 @@ def test_mixed_pbc_atoms_spread_far_along_the_open_axes(pbc: Any) -> None:
     check_against_references(atoms, cutoff=3.0)
 
 
+def _place(pbc: Any, periodic: tuple[float, float, float], open_value: float) -> list[float]:
+    """Position with the periodic components of `periodic` and `open_value` on each open axis."""
+    return [periodic[k] if pbc[k] else open_value for k in range(3)]
+
+
+def check_open_axes_have_no_shift(atoms: fastatoms.Atoms, cutoff: float, pbc: Any) -> None:
+    i, j, S, _ = fastatoms.neighbor_list("ijSd", atoms, cutoff)
+    open_axes = [k for k in range(3) if not pbc[k]]
+    assert np.all(S[:, open_axes] == 0)
+    # The pair across the origin (or across the fake box length) is found in both directions.
+    assert np.any((i == 0) & (j == 1) & np.all(S == 0, axis=1))
+    assert np.any((i == 1) & (j == 0) & np.all(S == 0, axis=1))
+
+
+@pytest.mark.parametrize("pbc", [(True, True, False), (True, False, False)])
+def test_mixed_pbc_pair_straddling_the_origin_of_an_open_axis(pbc: Any) -> None:
+    # A close pair across the origin of the open axes (open coordinates -0.5
+    # and +0.5), with pairs 1000 A out on each side of it.
+    cell = np.diag([10.0, 10.0, 30.0])
+    positions = np.array(
+        [
+            _place(pbc, (2.0, 3.0, 0.0), -0.5),
+            _place(pbc, (2.3, 3.4, 0.0), 0.5),
+            _place(pbc, (7.0, 6.0, 0.0), 999.5),
+            _place(pbc, (7.4, 6.2, 0.0), 1000.5),
+            _place(pbc, (4.0, 1.0, 0.0), -1000.5),
+            _place(pbc, (4.2, 1.3, 0.0), -999.5),
+        ]
+    )
+    atoms = fastatoms.Atoms(numbers=[26] * 6, positions=positions, cell=cell, pbc=pbc)
+    check_against_references(atoms, cutoff=2.0)
+    check_open_axes_have_no_shift(atoms, 2.0, pbc)
+
+
+@pytest.mark.parametrize("pbc", [(True, True, False), (True, False, False)])
+@pytest.mark.parametrize("delta", [0.2, 0.5, 0.8])
+def test_mixed_pbc_pair_straddling_the_fake_box_length(pbc: Any, delta: float) -> None:
+    # vesin's box along an open axis has length L = (extent) + 2 * cutoff. L is
+    # not known exactly from outside, so the pair is put at a few offsets from
+    # it: L - delta and L + 1 - delta, 1 A apart. Both stay inside the extent,
+    # so L is the same with or without the pair.
+    cutoff = 2.0
+    cell = np.diag([10.0, 10.0, 30.0])
+    length = (1000.5 - 10.0) + 2.0 * cutoff
+    positions = np.array(
+        [
+            _place(pbc, (1.0, 2.0, 0.0), 10.0),
+            _place(pbc, (1.5, 2.2, 0.0), 10.5),
+            _place(pbc, (5.0, 5.0, 0.0), 1000.0),
+            _place(pbc, (5.5, 5.0, 0.0), 1000.5),
+            _place(pbc, (3.0, 6.0, 0.0), length - delta),
+            _place(pbc, (3.4, 6.1, 0.0), length + 1.0 - delta),
+        ]
+    )
+    atoms = fastatoms.Atoms(numbers=[26] * 6, positions=positions, cell=cell, pbc=pbc)
+    check_against_references(atoms, cutoff=cutoff)
+    i, j, S, _ = fastatoms.neighbor_list("ijSd", atoms, cutoff)
+    assert np.any((i == 4) & (j == 5) & np.all(S == 0, axis=1))
+    open_axes = [k for k in range(3) if not pbc[k]]
+    assert np.all(S[:, open_axes] == 0)
+
+
 def test_molecule_no_pbc_zero_cell() -> None:
     rng = np.random.default_rng(4000)
     positions = rng.uniform(-3.0, 3.0, size=(20, 3))

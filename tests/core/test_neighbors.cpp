@@ -280,6 +280,94 @@ bool contains_pair(const std::vector<Pair>& pairs, const Pair& p) {
                        [&](const Pair& q) { return q.key() == p.key(); });
 }
 
+/// The pair (i, j) with zero shift.
+Pair pair_of(std::int32_t i, std::int32_t j) {
+    Pair p;
+    p.i = i;
+    p.j = j;
+    return p;
+}
+
+/// True when no pair has a nonzero shift along a non-periodic axis.
+bool open_shifts_are_zero(const std::vector<Pair>& pairs, const Pbc& pbc) {
+    for (const Pair& p : pairs) {
+        for (std::size_t k = 0; k < 3; ++k) {
+            if (!pbc[k] && p.S[k] != 0) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+/// Appends an atom whose periodic components are those of `periodic` and whose
+/// non-periodic components are all `open`.
+void push_atom(std::vector<double>& pos, const Pbc& pbc, const Vec3& periodic, double open) {
+    const std::array<double, 3> c{{periodic.x, periodic.y, periodic.z}};
+    for (std::size_t k = 0; k < 3; ++k) {
+        pos.push_back(pbc[k] ? c[k] : open);
+    }
+}
+
+/// A close pair straddling the origin of the open axes (open coordinates -0.5
+/// and +0.5, 1.1 A or 1.5 A apart), and two pairs 1000 A out along the open
+/// axes, one above the origin and one below it.
+std::vector<double> origin_straddling(const Pbc& pbc) {
+    std::vector<double> pos;
+    push_atom(pos, pbc, {2.0, 3.0, 0.0}, -0.5);
+    push_atom(pos, pbc, {2.3, 3.4, 0.0}, 0.5);
+    push_atom(pos, pbc, {7.0, 6.0, 0.0}, 999.5);
+    push_atom(pos, pbc, {7.4, 6.2, 0.0}, 1000.5);
+    push_atom(pos, pbc, {4.0, 1.0, 0.0}, -1000.5);
+    push_atom(pos, pbc, {4.2, 1.3, 0.0}, -999.5);
+    return pos;
+}
+
+/// The close pair across the origin alone. The open extent is 1 A, so the box
+/// given to vesin is only a few angstrom long and its images lie within the
+/// cutoff of the pair.
+std::vector<double> origin_pair(const Pbc& pbc) {
+    std::vector<double> pos;
+    push_atom(pos, pbc, {2.0, 3.0, 0.0}, -0.5);
+    push_atom(pos, pbc, {2.3, 3.4, 0.0}, 0.5);
+    return pos;
+}
+
+/// Two clusters at 10 A and 1000 A along the open axes, and a pair that
+/// straddles L = (extent) + 2 * cutoff of those axes, the length of the fake
+/// box vesin is given. The pair sits at L - delta and L + 1 - delta, inside the
+/// extent, so L is the same with or without it.
+std::vector<double> length_straddling(const Pbc& pbc, double cutoff, double delta) {
+    std::vector<double> pos;
+    push_atom(pos, pbc, {1.0, 2.0, 0.0}, 10.0);
+    push_atom(pos, pbc, {1.5, 2.2, 0.0}, 10.5);
+    push_atom(pos, pbc, {5.0, 5.0, 0.0}, 1000.0);
+    push_atom(pos, pbc, {5.5, 5.0, 0.0}, 1000.5);
+    const double L = (1000.5 - 10.0) + 2.0 * cutoff;
+    push_atom(pos, pbc, {3.0, 6.0, 0.0}, L - delta);
+    push_atom(pos, pbc, {3.4, 6.1, 0.0}, L + 1.0 - delta);
+    return pos;
+}
+
+/// Atoms in small clusters spread over an open extent much longer than the
+/// cell, some outside the cell and some at negative coordinates. Each cluster is
+/// a few angstrom wide, so there are pairs in each one and none between them.
+std::vector<double> spread_clusters(std::mt19937_64& rng, const Mat3& cell, const Pbc& pbc) {
+    std::uniform_real_distribution<double> unit(0.0, 1.0);
+    const double bases[3] = {-450.0, 0.0, 600.0};
+    std::vector<double> pos;
+    for (std::size_t a = 0; a < 12; ++a) {
+        for (std::size_t k = 0; k < 3; ++k) {
+            double x = cell(k, k) * unit(rng);
+            if (!pbc[k]) {
+                x = bases[a % 3] + 2.5 * unit(rng);
+            }
+            pos.push_back(x);
+        }
+    }
+    return pos;
+}
+
 /// Read one ASE reference file written by scratchpad/script.py.
 struct Fixture {
     double cutoff{0.0};
@@ -434,6 +522,69 @@ FA_TEST(mixed_pbc_slab_with_vacuum) {
     const Mat3 zero_z = Mat3::from_rows({4.0, 0.0, 0.0}, {1.0, 3.8, 0.0}, {0.0, 0.0, 0.0});
     const NeighborPairs got_zero = run(pos, zero_z, pbc, cutoff);
     expect_same_pairs(pairs_of(got_zero), pairs_of(got), "slab with zero z vector");
+}
+
+FA_TEST(matches_brute_force_for_a_slab_spread_far_along_the_open_axis) {
+    // The open axis is 30 A long, the atoms span about 1000 A of it. Searching
+    // the open axis cell by cell here costs far more than the pair search.
+    const Mat3 cell = Mat3::diagonal(8.0, 8.0, 30.0);
+    const Pbc pbc{{true, true, false}};
+    std::mt19937_64 rng(101);
+    const std::vector<double> pos = spread_clusters(rng, cell, pbc);
+    const double cutoff = 3.0;
+    const std::vector<Pair> pairs = pairs_of(run(pos, cell, pbc, cutoff));
+    FA_CHECK(!pairs.empty());
+    FA_CHECK(open_shifts_are_zero(pairs, pbc));
+    expect_same_pairs(pairs, brute_force(pos, cell, pbc, cutoff), "slab spread far");
+}
+
+FA_TEST(matches_brute_force_for_a_cell_with_two_open_axes_spread_far) {
+    // Two non-periodic axes, both spread far beyond the cell: the search used
+    // to scale with the product of their lengths in cells.
+    const Mat3 cell = Mat3::diagonal(30.0, 8.0, 8.0);
+    const Pbc pbc{{true, false, false}};
+    std::mt19937_64 rng(103);
+    const std::vector<double> pos = spread_clusters(rng, cell, pbc);
+    const double cutoff = 3.0;
+    const std::vector<Pair> pairs = pairs_of(run(pos, cell, pbc, cutoff));
+    FA_CHECK(!pairs.empty());
+    FA_CHECK(open_shifts_are_zero(pairs, pbc));
+    expect_same_pairs(pairs, brute_force(pos, cell, pbc, cutoff), "rod spread far");
+}
+
+FA_TEST(mixed_pbc_pair_straddling_the_origin_of_an_open_axis) {
+    // Vesin's box for mixed pbc starts at the origin, so a close pair that
+    // straddles it sits on both sides of the wrap. Checked for one and for two
+    // open axes, with far clusters on both sides.
+    const Mat3 cell = Mat3::diagonal(10.0, 10.0, 30.0);
+    const double cutoff = 2.0;
+    for (const Pbc pbc : {Pbc{{true, true, false}}, Pbc{{true, false, false}}}) {
+        for (const std::vector<double>& pos : {origin_straddling(pbc), origin_pair(pbc)}) {
+            const std::vector<Pair> pairs = pairs_of(run(pos, cell, pbc, cutoff));
+            FA_CHECK(contains_pair(pairs, pair_of(0, 1)));
+            FA_CHECK(contains_pair(pairs, pair_of(1, 0)));
+            FA_CHECK(open_shifts_are_zero(pairs, pbc));
+            expect_same_pairs(pairs, brute_force(pos, cell, pbc, cutoff), "origin straddle");
+        }
+    }
+}
+
+FA_TEST(mixed_pbc_pair_straddling_the_fake_box_length_of_an_open_axis) {
+    // The pair straddles L, the length of the box given to vesin along the open
+    // axes. L is not known exactly here, so the pair is put at a few offsets
+    // from it; each one is a pair 1 A apart across the wrap.
+    const Mat3 cell = Mat3::diagonal(10.0, 10.0, 30.0);
+    const double cutoff = 2.0;
+    for (const Pbc pbc : {Pbc{{true, true, false}}, Pbc{{true, false, false}}}) {
+        for (const double delta : {0.2, 0.5, 0.8}) {
+            const std::vector<double> pos = length_straddling(pbc, cutoff, delta);
+            const std::vector<Pair> pairs = pairs_of(run(pos, cell, pbc, cutoff));
+            FA_CHECK(contains_pair(pairs, pair_of(4, 5)));
+            FA_CHECK(contains_pair(pairs, pair_of(5, 4)));
+            FA_CHECK(open_shifts_are_zero(pairs, pbc));
+            expect_same_pairs(pairs, brute_force(pos, cell, pbc, cutoff), "fake box length");
+        }
+    }
 }
 
 FA_TEST(no_pbc_with_zero_cell_molecule) {
