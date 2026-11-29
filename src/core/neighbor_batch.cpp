@@ -200,10 +200,10 @@ void set_frame(const Plan& plan, const Mat3& cell, const double* x, Geometry& g)
     g.wrap.resize(plan.n_atoms);
     for (const int i : plan.used_atoms) {
         const double* r = x + 3 * static_cast<std::size_t>(i);
+        if (fractional_violation(inv, r) >= 0) {
+            frame_error(g.frame, "an atom lies more than 1e6 cells from the origin");
+        }
         for (std::size_t k = 0; k < 3; ++k) {
-            if (fractional_violation(inv, r) >= 0) {
-                frame_error(g.frame, "an atom lies more than 1e6 cells from the origin");
-            }
             const double f = r[0] * inv(0, k) + r[1] * inv(1, k) + r[2] * inv(2, k);
             g.raw[i][k] = f;
             g.frac[i][k] = f;

@@ -70,7 +70,9 @@ internals, `tests/`, private helpers) may change at any time.
   that `neighbor_list` refuses per atom: a non-finite coordinate, a rounding error
   at or above 1e-3 of the cutoff, a fractional coordinate beyond 1e6 cells on a
   periodic axis or 2**28 on a free one, or an atom outside the best window of
-  1e6 cutoffs along a free axis. Removing them lets `neighbor_list` run on the
+  1e6 cutoffs along a free axis. The window is chosen greedily, one free axis at a
+  time, so with two or three free axes it need not be the largest group overall
+  (with one free axis it is). Removing them lets `neighbor_list` run on the
   rest; whole-input limits still raise.
 - `fastatoms.far_atoms_batch(kinds, pbc, pairs, cutoffs, positions, cells)`: the
   per-atom refusals of `neighbor_list_batch`, frame by frame, as a dict with

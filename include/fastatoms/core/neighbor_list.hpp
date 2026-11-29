@@ -47,11 +47,17 @@ struct NeighborPairs {
                                            const Mat3& cell, const std::array<bool, 3>& pbc,
                                            const NeighborOptions& options);
 
-/// The atoms neighbor_pairs refuses per atom, sorted by index: a non-finite
-/// coordinate, a rounding error at or above 1e-3 of the cutoff, a fractional
-/// coordinate beyond 1e6 cells on a periodic axis or 2^28 on a free one, or an
-/// atom outside the best window of 1e6 cutoffs along a free axis (the window
-/// holding the most atoms, the smallest start on ties). Removing the returned
+/// The atoms neighbor_pairs refuses per atom, sorted by index. Per atom and
+/// before any window: a non-finite coordinate, a rounding error at or above
+/// 1e-3 of the cutoff, a projection that overflows, and a fractional coordinate
+/// beyond 1e6 cells on a periodic axis. Then, on each free axis in order 0, 1, 2,
+/// the window of 1e6 cutoffs that holds the most remaining candidates is kept
+/// (ties: the smallest start); atoms outside it are refused. The choice is
+/// greedy, one axis at a time: with two or three free axes the kept set is not
+/// necessarily the largest group in all axes together, and with one free axis
+/// it is the largest group. Finally a fractional coordinate beyond 2^28 on a
+/// free axis, which depends on the kept extent, refuses an atom for good; the
+/// windows are then chosen again among the atoms left. Removing the returned
 /// atoms and calling neighbor_pairs on the rest does not throw for any of
 /// these. Whole-input limits are not reported here: neighbor_pairs still
 /// refuses a cutoff over 16 cell heights or predicted output over 5e7 pairs,

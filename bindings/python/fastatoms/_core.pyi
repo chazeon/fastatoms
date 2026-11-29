@@ -7,6 +7,7 @@ the public names and parameter lists still match the built module.
 from collections.abc import Sequence
 from typing import Any, SupportsFloat, SupportsIndex, SupportsInt
 
+import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 class InputError(ValueError): ...
@@ -98,7 +99,7 @@ def neighbor_list_batch(
     *,
     skin: SupportsFloat = 0.0,
 ) -> dict[str, Any]: ...
-def far_atoms(atoms: Atoms, cutoff: SupportsFloat) -> NDArray[Any]: ...
+def far_atoms(atoms: Atoms, cutoff: SupportsFloat) -> NDArray[np.int32]: ...
 def far_atoms_batch(
     kinds: NDArray[Any],
     pbc: tuple[bool, bool, bool],

@@ -191,13 +191,13 @@ returned once; see the C++ header for the canonical order.
                 far = far_atoms(atoms.positions_data(), atoms.size(), atoms.cell().matrix(),
                                 atoms.pbc(), cutoff);
             }
-            std::vector<std::int64_t> out(far.begin(), far.end());
+            std::vector<std::int32_t> out(far.begin(), far.end());  // int32, as neighbor_list's i and j
             const auto m_far = static_cast<py::ssize_t>(out.size());
             return move_to_array(std::move(out), {m_far});
         },
         py::arg("atoms"), py::arg("cutoff"),
         R"doc(
-Indices of the atoms that ``neighbor_list`` refuses per atom, sorted.
+Indices (int32) of the atoms that ``neighbor_list`` refuses per atom, sorted.
 
 An atom is far when it has a non-finite coordinate, a rounding error
 ``|x| * 2**-52`` at or above ``1e-3 * cutoff``, a fractional coordinate beyond

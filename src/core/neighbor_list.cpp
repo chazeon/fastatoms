@@ -87,6 +87,27 @@ struct VesinBox {
     return replacement;
 }
 
+/// The same directions with the sign normalised: the largest-magnitude component
+/// positive. The cross products above take their sign from the cell's handedness,
+/// and the far-atom window breaks ties by the projection's sign, so windows use
+/// this. vesin's box keeps the cell's own signs: its search order (for an
+/// unsorted list) depends on them, and the extents and |fractional| are the same
+/// either way.
+[[nodiscard]] std::array<Vec3, 3> canonical_directions(std::array<Vec3, 3> dirs) {
+    for (Vec3& v : dirs) {
+        std::size_t big = 0;
+        for (std::size_t k = 1; k < 3; ++k) {
+            if (std::abs(v[k]) > std::abs(v[big])) {
+                big = k;
+            }
+        }
+        if (v[big] < 0.0) {
+            v = v * -1.0;
+        }
+    }
+    return dirs;
+}
+
 /// The box handed to vesin. Periodic rows are the cell's own vectors.
 ///
 /// With no periodic axis, each non-periodic row is an orthogonal vector with
@@ -242,12 +263,27 @@ struct FarReason {
 }
 
 /// Every atom neighbor_pairs refuses per atom, with its reason, sorted by atom.
-/// Whole-input problems (a non-finite or singular cell) throw instead. The
-/// rules are applied to the atoms kept so far, in rounds, until none is
-/// refused. Removing atoms only shrinks the free-axis extents, and the
-/// periodic fractional coordinates do not depend on them, so this settles
-/// after a few rounds; the free-axis fractional coordinates depend on the
-/// extent and can change, which is why the rounds repeat.
+/// Whole-input problems (a non-finite or singular cell) throw instead.
+///
+/// The rules, in order:
+///  1. Per atom, and independent of the other atoms: a non-finite coordinate,
+///     a rounding error |x| * 2^-52 at or above 1e-3 of the cutoff, a projection
+///     on a free axis that overflows.
+///  2. A periodic fractional coordinate beyond 1e6 cells. It does not depend on
+///     the free extents, so it is taken on the box with unit free rows.
+///  Rules 1 and 2 come before the windows, so a window never counts an atom
+///  that is refused anyway.
+///  3. Free axes, in order 0, 1, 2: among the atoms still candidates, keep the
+///     window of 1e6 cutoffs that holds the most of them (the two-pointer over
+///     the sorted projections; ties take the smallest start). Atoms outside it
+///     are refused. This is greedy, one axis at a time: with two or three free
+///     axes the kept set is not the globally largest group. With one free axis
+///     it is the largest group.
+///  4. A free-axis fractional coordinate beyond 2^28 depends on the kept extent.
+///     Atoms that fail it are refused for good, and rule 3 is run again on the
+///     atoms left, so an atom that a refused one had pushed out of a window can
+///     come back. Rounds repeat until no atom fails rule 4; each round refuses at
+///     least one atom, so they end.
 [[nodiscard]] std::vector<FarReason> find_far_atoms(const double* positions, std::size_t n,
                                                     const Mat3& cell,
                                                     const std::array<bool, 3>& pbc, double cutoff) {
@@ -268,35 +304,28 @@ struct FarReason {
         throw std::invalid_argument("neighbor_pairs: positions is a null pointer");
     }
 
-    std::vector<char> alive(n, 1);
-    const auto mark = [&](std::size_t i, std::string text) {
-        if (alive[i]) {
-            alive[i] = 0;
-            far.push_back({i, std::move(text)});
-        }
-    };
+    std::vector<char> refused(n, 0);     // refused by rule 1 or 2
+    std::vector<char> doomed(n, 0);      // refused by rule 4
+    std::vector<std::string> reason(n);  // the reason of every refused atom
     const auto coords = [&](std::size_t i) { return positions + 3 * i; };
+    const auto refuse = [&](std::size_t i, std::string text) {
+        refused[i] = 1;
+        reason[i] = std::move(text);
+    };
 
-    // Non-finite coordinates: no arithmetic on them is meaningful.
+    // Rule 1.
+    const double roundoff_limit = kMaxRoundoffInCutoffs * cutoff;
     for (std::size_t i = 0; i < n; ++i) {
         const double* r = coords(i);
         if (!std::isfinite(r[0]) || !std::isfinite(r[1]) || !std::isfinite(r[2])) {
-            mark(i, "has a non-finite coordinate");
-        }
-    }
-
-    // Rounding: |x| * 2^-52 must stay below 1e-3 of the cutoff, per atom.
-    const double roundoff_limit = kMaxRoundoffInCutoffs * cutoff;
-    for (std::size_t i = 0; i < n; ++i) {
-        if (!alive[i]) {
+            refuse(i, "has a non-finite coordinate");
             continue;
         }
-        const double* r = coords(i);
         const double m = std::max({std::abs(r[0]), std::abs(r[1]), std::abs(r[2])});
         if (m * std::numeric_limits<double>::epsilon() >= roundoff_limit) {
-            mark(i, "has |x| = " + format_number(m) + ", too large for a cutoff of " +
-                        format_number(cutoff) +
-                        ": its rounding error |x| * 2^-52 must stay below 1e-3 * cutoff");
+            refuse(i, "has |x| = " + format_number(m) + ", too large for a cutoff of " +
+                          format_number(cutoff) +
+                          ": its rounding error |x| * 2^-52 must stay below 1e-3 * cutoff");
         }
     }
 
@@ -305,96 +334,135 @@ struct FarReason {
     for (std::size_t k = 0; k < 3; ++k) {
         (pbc[k] ? periodic : free_axes).push_back(k);
     }
-    const std::array<Vec3, 3> dirs = free_directions(cell, periodic);
+    // The window directions: canonical in sign, so the tie rule does not depend
+    // on the cell's handedness. Unit-length, orthogonal to the periodic rows.
+    const std::array<Vec3, 3> dirs = canonical_directions(free_directions(cell, periodic));
+    for (std::size_t f = 0; f < free_axes.size(); ++f) {
+        for (std::size_t i = 0; i < n; ++i) {
+            if (refused[i]) {
+                continue;
+            }
+            const double* r = coords(i);
+            if (!std::isfinite(dot(dirs[f], Vec3{r[0], r[1], r[2]}))) {
+                refuse(i, "has a projection on free axis " + std::to_string(free_axes[f]) +
+                              " that overflows");
+            }
+        }
+    }
+
+    // Rule 2: periodic fractional coordinates, on the box with unit free rows.
+    if (!periodic.empty()) {
+        Mat3 unit_box = cell;
+        for (std::size_t f = 0; f < free_axes.size(); ++f) {
+            unit_box.set_row(free_axes[f], dirs[f]);
+        }
+        const double det = unit_box.determinant();
+        if (det == 0.0 || !std::isfinite(det)) {
+            throw std::invalid_argument("neighbor_pairs: the cell is singular");
+        }
+        const Mat3 inv = unit_box.inverse();
+        for (std::size_t i = 0; i < n; ++i) {
+            if (refused[i]) {
+                continue;
+            }
+            const double* r = coords(i);
+            for (const std::size_t k : periodic) {
+                const double f = r[0] * inv(0, k) + r[1] * inv(1, k) + r[2] * inv(2, k);
+                if (!(std::abs(f) <= kMaxFractional)) {
+                    refuse(i, "lies more than " + format_number(kMaxFractional) +
+                                  " cells from the origin along periodic axis " +
+                                  std::to_string(k));
+                    break;
+                }
+            }
+        }
+    }
+
+    // Rules 3 and 4, in rounds.
     const double window = kMaxExtentInCutoffs * cutoff;
-
+    std::vector<char> kept(n, 0);
     for (;;) {
-        bool changed = false;
+        for (std::size_t i = 0; i < n; ++i) {
+            kept[i] = !refused[i] && !doomed[i];
+        }
 
-        // Free axes, in order: keep the best window of atoms on each.
+        // Rule 3: the best window on each free axis, in order.
         for (std::size_t f = 0; f < free_axes.size(); ++f) {
             const std::size_t k = free_axes[f];
             std::vector<std::size_t> idx;
             std::vector<double> proj;
             for (std::size_t i = 0; i < n; ++i) {
-                if (!alive[i]) {
-                    continue;
+                if (kept[i]) {
+                    const double* r = coords(i);
+                    idx.push_back(i);
+                    proj.push_back(dot(dirs[f], Vec3{r[0], r[1], r[2]}));
                 }
-                const double* r = coords(i);
-                const double p = dot(dirs[f], Vec3{r[0], r[1], r[2]});
-                if (!std::isfinite(p)) {
-                    mark(i, "has a projection on free axis " + std::to_string(k) +
-                                " that overflows");
-                    changed = true;
-                    continue;
-                }
-                idx.push_back(i);
-                proj.push_back(p);
             }
             if (proj.empty()) {
                 continue;
             }
             const auto [lo, hi] = std::minmax_element(proj.begin(), proj.end());
             if (*hi - *lo <= window) {
-                continue;  // every kept atom is within the window already
+                continue;  // every candidate is within the window already
             }
             std::vector<double> sorted = proj;
             const double start = best_window_start(sorted, window);
             for (std::size_t j = 0; j < idx.size(); ++j) {
                 if (!(proj[j] >= start && proj[j] - start <= window)) {
-                    mark(idx[j], "lies outside the window of " + format_number(window) +
-                                     " (" + format_number(kMaxExtentInCutoffs) +
-                                     " cutoffs) along free axis " + std::to_string(k) +
-                                     "; the largest group within it is kept");
-                    changed = true;
+                    kept[idx[j]] = 0;
+                    reason[idx[j]] = "lies outside a window of " +
+                                     format_number(kMaxExtentInCutoffs) + " cutoffs (" +
+                                     format_number(window) + ") along free axis " +
+                                     std::to_string(k) + "; far_atoms() lists the atoms to drop";
                 }
             }
         }
-        if (changed) {
-            continue;  // the box below must be built from the atoms kept now
-        }
 
-        // The box vesin searches, from the kept atoms: the fractional limits.
-        std::vector<std::size_t> kept;
+        std::vector<std::size_t> kept_list;
         for (std::size_t i = 0; i < n; ++i) {
-            if (alive[i]) {
-                kept.push_back(i);
+            if (kept[i]) {
+                kept_list.push_back(i);
             }
         }
-        if (kept.empty()) {
+        if (kept_list.empty()) {
             break;
         }
-        std::vector<double> compact(3 * kept.size());
-        for (std::size_t j = 0; j < kept.size(); ++j) {
-            std::copy(coords(kept[j]), coords(kept[j]) + 3, compact.begin() + 3 * static_cast<std::ptrdiff_t>(j));
+
+        // Rule 4: the free-axis fractional coordinates, on the box of the kept atoms.
+        std::vector<double> compact(3 * kept_list.size());
+        for (std::size_t j = 0; j < kept_list.size(); ++j) {
+            const double* r = coords(kept_list[j]);
+            std::copy(r, r + 3, compact.begin() + 3 * static_cast<std::ptrdiff_t>(j));
         }
-        const VesinBox box = vesin_box(compact.data(), kept.size(), cell, pbc, cutoff);
+        const VesinBox box = vesin_box(compact.data(), kept_list.size(), cell, pbc, cutoff);
         if (box.box.determinant() == 0.0) {
             throw std::invalid_argument("neighbor_pairs: the cell is singular");
         }
         const Mat3 inv = box.box.inverse();
-        for (std::size_t j = 0; j < kept.size(); ++j) {
-            const double* r = coords(kept[j]);
-            for (std::size_t k = 0; k < 3; ++k) {
+        bool newly_doomed = false;
+        for (const std::size_t i : kept_list) {
+            const double* r = coords(i);
+            for (const std::size_t k : free_axes) {
                 const double f = r[0] * inv(0, k) + r[1] * inv(1, k) + r[2] * inv(2, k);
-                const double limit = pbc[k] ? kMaxFractional : kMaxFreeFractional;
-                if (!(std::abs(f) <= limit)) {
-                    mark(kept[j], std::string("lies more than ") + format_number(limit) +
-                                      " cells from the origin along " +
-                                      (pbc[k] ? "periodic" : "free") + " axis " +
-                                      std::to_string(k));
-                    changed = true;
+                if (!(std::abs(f) <= kMaxFreeFractional)) {
+                    doomed[i] = 1;
+                    reason[i] = "lies more than " + format_number(kMaxFreeFractional) +
+                                " cells from the origin along free axis " + std::to_string(k);
+                    newly_doomed = true;
                     break;
                 }
             }
         }
-        if (!changed) {
+        if (!newly_doomed) {
             break;
         }
     }
 
-    std::sort(far.begin(), far.end(),
-              [](const FarReason& a, const FarReason& b) { return a.atom < b.atom; });
+    for (std::size_t i = 0; i < n; ++i) {
+        if (!kept[i]) {
+            far.push_back({i, reason[i]});
+        }
+    }
     return far;
 }
 

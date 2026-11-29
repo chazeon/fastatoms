@@ -207,6 +207,7 @@ def test_far_atoms_slab_with_one_atom_at_1e100() -> None:
     )
     far = fastatoms.far_atoms(atoms, 3.0)
     assert far.tolist() == [3]
+    assert far.dtype == np.int32
     rest = fastatoms.Atoms(
         numbers=[11, 11, 11],
         positions=positions[:3],

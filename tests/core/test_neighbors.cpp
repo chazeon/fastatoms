@@ -15,6 +15,7 @@
 #include <fstream>
 #include <limits>
 #include <map>
+#include <numeric>
 #include <random>
 #include <sstream>
 #include <stdexcept>
@@ -1162,6 +1163,64 @@ FA_TEST(far_atoms_removal_lets_neighbor_pairs_match_brute_force) {
         expect_same_pairs(pairs_of(got), brute_force(kept, cell, pbc, cutoff), "far removal");
     }
     FA_CHECK(with_outliers >= 90);
+}
+
+FA_TEST(far_atoms_per_atom_rules_come_before_the_window) {
+    // 100 atoms at periodic fractional 1e9 along x (refused by the periodic rule),
+    // and 50 valid atoms 1e7 A along the free z axis, beyond the window. The valid
+    // atoms must be kept: the window never counts the refused ones.
+    const Mat3 cell = Mat3::diagonal(10.0, 10.0, 10.0);
+    const Pbc ttf{{true, true, false}};
+    std::vector<double> pos;
+    for (int a = 0; a < 100; ++a) {
+        pos.insert(pos.end(), {1e10 + 0.01 * a, 5.0, 0.0});
+    }
+    for (int a = 0; a < 50; ++a) {
+        pos.insert(pos.end(), {5.0, 5.0 + 0.01 * a, 1e7 + 0.01 * a});
+    }
+    std::vector<std::size_t> expect(100);
+    std::iota(expect.begin(), expect.end(), std::size_t{0});
+    FA_CHECK(far_of(pos, cell, ttf, 4.0) == expect);
+}
+
+FA_TEST(far_atoms_free_fractional_cluster_does_not_cost_the_valid_atoms) {
+    // A tight cluster of 100 at x = 1e10 has a free-axis fractional coordinate
+    // beyond 2^28 on its own extent (x = 1e10, cutoff 5). It is refused for good,
+    // and the 50 valid atoms at x <= 1 are kept, as neighbor_pairs then accepts.
+    const Mat3 cell = Mat3::diagonal(10.0, 10.0, 10.0);
+    const Pbc none{{false, false, false}};
+    std::vector<double> pos;
+    for (int a = 0; a < 100; ++a) {
+        pos.insert(pos.end(), {1e10 + 0.01 * a, 5.0, 5.0});
+    }
+    std::vector<double> valid;
+    for (int a = 0; a < 50; ++a) {
+        valid.insert(valid.end(), {0.02 * a, 5.0, 5.0});
+    }
+    pos.insert(pos.end(), valid.begin(), valid.end());
+    std::vector<std::size_t> expect(100);
+    std::iota(expect.begin(), expect.end(), std::size_t{0});
+    FA_CHECK(far_of(pos, cell, none, 5.0) == expect);
+    expect_same_pairs(pairs_of(run(valid, cell, none, 5.0)),
+                      brute_force(valid, cell, none, 5.0), "valid atoms after the cluster");
+}
+
+FA_TEST(far_atoms_same_structure_with_a_flipped_cell_row_gives_the_same_far_set) {
+    // The tie rule is where a free direction's sign matters: two groups of
+    // three, 1e7 apart along z. Flipping a periodic row flips the cross product
+    // the free direction comes from, so the sign is normalised; the far set must
+    // not change. The lattice is the same, so the periodic images are too.
+    const Pbc ttf{{true, true, false}};
+    std::vector<double> pos{1, 1, 0.0, 2, 2, 0.5, 3, 3, 1.0,
+                            4, 4, 1e7, 5, 5, 1e7 + 0.5, 6, 6, 1e7 + 1.0};
+    const Mat3 cell{10, 0, 0, 0, 10, 0, 0, 0, 10};
+    const Mat3 flipped{-10, 0, 0, 0, 10, 0, 0, 0, 10};
+    const Mat3 skew{10, 0, 0, 3, 10, 0, 0, 0, 10};
+    const Mat3 skew_flipped{10, 0, 0, -3, -10, 0, 0, 0, 10};
+    const std::vector<std::size_t> expect{3, 4, 5};
+    FA_CHECK(far_of(pos, cell, ttf, 4.0) == expect);
+    FA_CHECK(far_of(pos, flipped, ttf, 4.0) == expect);
+    FA_CHECK(far_of(pos, skew_flipped, ttf, 4.0) == far_of(pos, skew, ttf, 4.0));
 }
 
 FA_TEST(vesin_cell_budget_bounds_an_anisotropic_box) {
