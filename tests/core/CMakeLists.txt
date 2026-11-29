@@ -35,3 +35,8 @@ foreach(name IN LISTS FASTATOMS_CORE_TESTS)
         FASTATOMS_TEST_DATA="${CMAKE_SOURCE_DIR}/tests/data")
     add_test(NAME ${name} COMMAND ${name})
 endforeach()
+
+if(FASTATOMS_WITH_NEIGHBORS)
+    # test_neighbors calls vesin_neighbors directly to check the patched cell list.
+    target_link_libraries(test_neighbors PRIVATE fastatoms_vesin)
+endif()

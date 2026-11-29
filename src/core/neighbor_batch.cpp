@@ -21,6 +21,7 @@ namespace {
 using neighbor_detail::ase_image;
 using neighbor_detail::check_periodic_cell;
 using neighbor_detail::ShiftTable;
+using neighbor_detail::kMaxFractional;
 using Pbc = std::array<bool, 3>;
 using Ints3 = std::array<int, 3>;
 using Doubles3 = std::array<double, 3>;
@@ -34,9 +35,8 @@ constexpr double kSearchRelTol = 1e-10;
 /// size_t is 32 bits in wasm, so the size is checked in 64 bits against this.
 constexpr std::uint64_t kMaxBinTable = std::uint64_t{1} << 28;
 
-/// Largest |fractional coordinate| accepted, so that every int conversion of a
-/// wrap count or a bin index is in range.
-constexpr double kMaxFractional = 1e6;
+/// kMaxFractional (neighbor_internal.hpp) bounds every int conversion of a wrap
+/// count or a bin index.
 
 /// Largest cutoff, in cell widths, the cell list searches. The search visits
 /// (2 reach + 1)^3 bins per atom, so a larger ratio is refused.

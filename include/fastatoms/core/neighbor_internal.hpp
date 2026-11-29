@@ -18,6 +18,12 @@ namespace fastatoms::neighbor_detail {
 /// Relative tolerance for declaring a periodic part of the cell singular.
 inline constexpr double kSingularTol = 1e-12;
 
+/// Largest |fractional coordinate|, in cells, accepted for an atom. It keeps
+/// every bin index and wrap count of a cell list in range: a count of at most
+/// 1e5 bins per axis times 1e6 cells is 1e11, which vesin's double arithmetic
+/// handles exactly, and the wrap count stays well inside int32.
+inline constexpr double kMaxFractional = 1e6;
+
 
 /// Periodic rows must span the dimensions they claim: one non-zero vector,
 /// two non-parallel vectors, or three independent vectors.

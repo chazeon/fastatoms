@@ -77,23 +77,46 @@ if(FASTATOMS_WITH_NEIGHBORS)
         set(_vesin_main ${CMAKE_CURRENT_BINARY_DIR}/vesin_patched/vesin.cpp)
         file(CONFIGURE OUTPUT ${_vesin_main} CONTENT "${_vesin_patched}" @ONLY)
     endif()
-    # cpu_cell_list.cpp sizes its grid with a bin budget. When one axis is much
-    # longer than the rest (a 200000 x 2 x 2 box), the rescaling truncates the
-    # short axes to zero bins and add_point divides by zero. Clamp every axis to
-    # at least one bin. The same failure is fixed upstream in v0.7.0-rc1.
+    # cpu_cell_list.cpp sizes its grid with a bin budget, and the patches below
+    # keep it bounded for any input that reaches vesin:
+    #  1. When one axis is much longer than the rest, the rescaling truncates
+    #     the short axes to zero bins and add_point divides by zero. Clamp every
+    #     axis to at least one bin (fixed upstream in v0.7.0-rc1).
+    #  2. The rescaling keeps the axis ratios, so a long axis next to clamped
+    #     short ones gets a count far above the budget (about 1e68 for an atom
+    #     1e100 away), and the product can exceed MAX_NUMBER_OF_CELLS. Shrink the
+    #     largest axis until the product fits, and clamp each count to MAX.
+    #  3. add_point casts floor(fractional * n) to int32, which overflows for
+    #     atoms far from the origin. Divide in double, wrap into [0, n), and only
+    #     then cast. For in-range values this is the same integer arithmetic.
+    #  4. n_search is an int32 cast of cutoff * n / width; clamp it.
+    # Every anchor must match exactly once: a changed upstream file is an error.
+    function(_fastatoms_vesin_patch var old new)
+        string(FIND "${${var}}" "${old}" _pos)
+        if(_pos EQUAL -1)
+            message(FATAL_ERROR "fastatoms: vesin ${FASTATOMS_VESIN_TAG} cpu_cell_list.cpp no longer contains the text that fastatoms patches (\"${old}\"). Update cmake/Dependencies.cmake for the new upstream code.")
+        endif()
+        string(REPLACE "${old}" "${new}" _out "${${var}}")
+        set(${var} "${_out}" PARENT_SCOPE)
+    endfunction()
     file(READ ${_v}/cpu_cell_list.cpp _cells_src)
     set(_cells_patched "${_cells_src}")
-    string(REPLACE "n_cells[0] = std::trunc(ratio_x_y * n_cells[1]);"
-                   "n_cells[0] = std::trunc(ratio_x_y * n_cells[1]);\n        // fastatoms: keep one bin per axis\n        for (size_t d = 0; d < 3; d++) {\n            n_cells[d] = std::max(1.0, n_cells[d]);\n        }"
-                   _cells_patched "${_cells_patched}")
-    string(FIND "${_cells_patched}" "fastatoms: keep one bin per axis" _cells_marker)
-    if(_cells_marker EQUAL -1)
-        message(WARNING "vesin: could not patch the cell-list bin budget; using the original cpu_cell_list.cpp")
-        set(_cells_main ${_v}/cpu_cell_list.cpp)
-    else()
-        set(_cells_main ${CMAKE_CURRENT_BINARY_DIR}/vesin_patched/cpu_cell_list.cpp)
-        file(CONFIGURE OUTPUT ${_cells_main} CONTENT "${_cells_patched}" @ONLY)
-    endif()
+    _fastatoms_vesin_patch(_cells_patched
+        "n_cells[0] = std::trunc(ratio_x_y * n_cells[1]);"
+        "n_cells[0] = std::trunc(ratio_x_y * n_cells[1]);\n        // fastatoms: keep one bin per axis, then keep the product within MAX_NUMBER_OF_CELLS\n        for (size_t d = 0; d < 3; d++) {\n            n_cells[d] = std::max(1.0, n_cells[d]);\n        }\n        while (n_cells[0] * n_cells[1] * n_cells[2] > MAX_NUMBER_OF_CELLS) {\n            size_t largest = 0;\n            for (size_t d = 1; d < 3; d++) {\n                if (n_cells[d] > n_cells[largest]) {\n                    largest = d;\n                }\n            }\n            auto total = n_cells[0] * n_cells[1] * n_cells[2];\n            n_cells[largest] = std::max(1.0, std::trunc(n_cells[largest] * MAX_NUMBER_OF_CELLS / total));\n        }\n        for (size_t d = 0; d < 3; d++) {\n            n_cells[d] = std::min(n_cells[d], MAX_NUMBER_OF_CELLS);\n        }")
+    _fastatoms_vesin_patch(_cells_patched
+        "    auto cell_index = std::array<int32_t, 3>{\n        static_cast<int32_t>(std::floor(fractional[0] * static_cast<double>(cells_shape_[0]))),\n        static_cast<int32_t>(std::floor(fractional[1] * static_cast<double>(cells_shape_[1]))),\n        static_cast<int32_t>(std::floor(fractional[2] * static_cast<double>(cells_shape_[2]))),\n    };"
+        "    // fastatoms: the bin is computed in double and wrapped before the cast; see the loop\n    std::array<int32_t, 3> cell_index{};")
+    _fastatoms_vesin_patch(_cells_patched
+        "        auto result = divmod(cell_index[spatial], cells_shape_[spatial]);\n        shift[spatial] = std::get<0>(result);\n        cell_index[spatial] = std::get<1>(result);"
+        "        // fastatoms: floor(fractional * n) overflows int32 for atoms far from the\n        // origin. Divide in double (exact below 2^53), wrap the bin into [0, n),\n        // and only then cast.\n        const auto n = static_cast<double>(cells_shape_[spatial]);\n        const double bin = std::floor(fractional[spatial] * n);\n        double quotient = std::floor(bin / n);\n        double remainder = bin - quotient * n;\n        if (remainder < 0.0) {\n            remainder += n;\n            quotient -= 1.0;\n        }\n        if (remainder >= n) {\n            remainder -= n;\n            quotient += 1.0;\n        }\n        shift[spatial] = static_cast<int32_t>(quotient);\n        cell_index[spatial] = static_cast<int32_t>(remainder);")
+    foreach(_axis 0 1 2)
+        _fastatoms_vesin_patch(_cells_patched
+            "static_cast<int32_t>(std::ceil(cutoff * n_cells[${_axis}] / distances_between_faces[${_axis}]))"
+            "static_cast<int32_t>(std::min(std::ceil(cutoff * n_cells[${_axis}] / distances_between_faces[${_axis}]), 1e9))")
+    endforeach()
+    set(_cells_main ${CMAKE_CURRENT_BINARY_DIR}/vesin_patched/cpu_cell_list.cpp)
+    file(CONFIGURE OUTPUT ${_cells_main} CONTENT "${_cells_patched}" @ONLY)
     add_library(fastatoms_vesin STATIC
         ${_vesin_main}
         ${_v}/threadpool.cpp

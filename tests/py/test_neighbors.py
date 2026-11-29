@@ -164,6 +164,21 @@ def test_self_images_are_returned_only_with_shift() -> None:
     np.testing.assert_allclose(d, 2.0)
 
 
+def test_far_coordinate_raises_value_error_quickly() -> None:
+    # An atom 1e100 A along a free axis is refused by neighbor_pairs before
+    # vesin sizes anything from it (the unpatched grid needed ~1e68 bins).
+    atoms = fastatoms.Atoms(
+        numbers=[1, 1],
+        positions=[[5.0, 5.0, 0.0], [5.0, 5.0, 1e100]],
+        cell=np.eye(3) * 10.0,
+        pbc=(True, True, False),
+    )
+    start = time.perf_counter()
+    with pytest.raises(ValueError):
+        fastatoms.neighbor_list("ijSd", atoms, 5.0)
+    assert time.perf_counter() - start < 1.0
+
+
 def test_tuple_order_follows_request() -> None:
     rng = np.random.default_rng(5000)
     cell = random_triclinic_cell(rng)

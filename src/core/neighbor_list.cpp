@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <limits>
 #include <numeric>
@@ -24,6 +25,7 @@ namespace {
 using neighbor_detail::Image;
 using neighbor_detail::ase_image;
 using neighbor_detail::check_periodic_cell;
+using neighbor_detail::kMaxFractional;
 using neighbor_detail::ShiftTable;
 
 /// vesin refuses cutoffs at or below this value.
@@ -45,6 +47,9 @@ struct VesinList {
 struct VesinBox {
     Mat3 box;
     std::array<bool, 3> periodic;
+    /// Extent of the atoms along each non-periodic row, in the units of the
+    /// box (zero for periodic rows).
+    std::array<double, 3> extent{};
 };
 
 /// The box handed to vesin. Periodic rows are the cell's own vectors.
@@ -104,6 +109,7 @@ struct VesinBox {
         replacement = {normal, normal, normal};
     }
 
+    VesinBox result{};
     if (periodic.empty()) {
         std::array<double, 3> lo{positions[0], positions[1], positions[2]};
         std::array<double, 3> hi = lo;
@@ -117,8 +123,11 @@ struct VesinBox {
             const std::size_t k = free_axes[f];
             const double length = (hi[k] - lo[k]) + cutoff;
             out[k] = replacement[f] * length;
+            result.extent[k] = hi[k] - lo[k];
         }
-        return {Mat3::from_rows(out[0], out[1], out[2]), {false, false, false}};
+        result.box = Mat3::from_rows(out[0], out[1], out[2]);
+        result.periodic = {false, false, false};
+        return result;
     }
 
     for (std::size_t f = 0; f < free_axes.size(); ++f) {
@@ -134,8 +143,11 @@ struct VesinBox {
         }
         const double length = (proj_hi - proj_lo) + 2.0 * cutoff;
         out[k] = dir * length;
+        result.extent[k] = proj_hi - proj_lo;
     }
-    return {Mat3::from_rows(out[0], out[1], out[2]), {true, true, true}};
+    result.box = Mat3::from_rows(out[0], out[1], out[2]);
+    result.periodic = {true, true, true};
+    return result;
 }
 
 /// vesin is asked for a slightly larger cutoff than the requested one. The
@@ -146,6 +158,128 @@ struct VesinBox {
 [[nodiscard]] double search_cutoff(double cutoff, double max_abs) {
     return cutoff * (1.0 + 1e-10) + 1e-12 +
            max_abs * 4.0 * std::numeric_limits<double>::epsilon();
+}
+
+/// Limits on far-away input, checked by check_far_input before vesin runs.
+///
+/// Extent along a non-periodic axis, in cutoffs: B = kMaxExtentInCutoffs.
+/// vesin's rescaling of a grid with N bins along one long axis, when the other
+/// axes are clamped to one bin, gives cbrt(MAX * N^2) = MAX^(1/3) * N^(2/3)
+/// bins, with MAX = MAX_NUMBER_OF_CELLS = 1e5. For N = 1e6 that is
+/// 46.4 * 1e4 = 4.64e5 bins, under the 1e6 target; B = 1e7 would give
+/// 46.4 * 4.64e4 = 2.15e6. The patched vesin also caps the product (see
+/// cmake/Dependencies.cmake), so the guard is not the only bound.
+constexpr double kMaxExtentInCutoffs = 1e6;
+
+/// Periodic images: cutoff / (width of the cell between its faces) along a
+/// periodic axis. vesin's search reaches ceil() of that many images to each
+/// side, and the products that hold them are int32, so this stays at 1e6.
+constexpr double kMaxImagesPerAxis = 1e6;
+
+/// Fractional coordinate limit on a free axis, in cells of its origin-based box
+/// (see check_far_input). 2^28 keeps a shift, and the sum of three shifts in
+/// vesin's cell arithmetic, within int32: 3 * 2^28 < 2^31.
+constexpr double kMaxFreeFractional = 268435456.0;  // 2^28
+
+/// Coordinate rounding: |x| * 2^-52 is the spacing of doubles at |x|, and a
+/// distance between two coordinates is only resolved to about that. Input with
+/// |x| * 2^-52 at or above this fraction of the cutoff is refused. At
+/// |x| = 1e6 and a cutoff of 5 the ratio is 4.4e-11, far below 1e-3.
+constexpr double kMaxRoundoffInCutoffs = 1e-3;
+
+[[nodiscard]] std::string format_number(double value) {
+    char buf[32];
+    std::snprintf(buf, sizeof buf, "%.3g", value);
+    return buf;
+}
+
+/// Rejects input that vesin cannot search with bounded memory and defined
+/// integer arithmetic. It only rejects: valid input is not changed. Runs
+/// before any allocation that depends on the input's magnitude.
+void check_far_input(const double* positions, std::size_t n, const Mat3& cell,
+                     const std::array<bool, 3>& pbc, double cutoff) {
+    for (std::size_t k = 0; k < 3 * n; ++k) {
+        if (!std::isfinite(positions[k])) {
+            throw std::invalid_argument("neighbor_pairs: positions must be finite");
+        }
+    }
+    for (std::size_t r = 0; r < 3; ++r) {
+        for (std::size_t c = 0; c < 3; ++c) {
+            if (!std::isfinite(cell(r, c))) {
+                throw std::invalid_argument("neighbor_pairs: cell entries must be finite");
+            }
+        }
+    }
+
+    double max_abs = 0.0;
+    for (std::size_t k = 0; k < 3 * n; ++k) {
+        max_abs = std::max(max_abs, std::abs(positions[k]));
+    }
+    if (max_abs * std::numeric_limits<double>::epsilon() >= kMaxRoundoffInCutoffs * cutoff) {
+        throw std::invalid_argument(
+            "neighbor_pairs: coordinates up to " + format_number(max_abs) +
+            " are too large for a cutoff of " + format_number(cutoff) +
+            ": their rounding error |x| * 2^-52 must stay below 1e-3 * cutoff");
+    }
+
+    // The box vesin searches: periodic rows are the cell's own, non-periodic
+    // rows are scaled to the atoms' extent. Fractional coordinates and widths
+    // are taken with respect to this box, the same one the cell list uses.
+    // pbc is the caller's; box.periodic is vesin's, which is all-true for mixed
+    // pbc. The non-periodic rows of a mixed box are periodic only to vesin.
+    const VesinBox box = vesin_box(positions, n, cell, pbc, cutoff);
+    for (std::size_t r = 0; r < 3; ++r) {
+        for (std::size_t c = 0; c < 3; ++c) {
+            if (!std::isfinite(box.box(r, c))) {
+                throw std::invalid_argument(
+                    "neighbor_pairs: the atoms span a distance that is not finite");
+            }
+        }
+    }
+    const double det = box.box.determinant();
+    if (det == 0.0) {
+        throw std::invalid_argument("neighbor_pairs: the cell is singular");
+    }
+    const Mat3 inv = box.box.inverse();
+
+    for (std::size_t k = 0; k < 3; ++k) {
+        const double c0 = inv(0, k), c1 = inv(1, k), c2 = inv(2, k);
+        const double width = 1.0 / std::sqrt(c0 * c0 + c1 * c1 + c2 * c2);
+        if (pbc[k] && !(cutoff / width <= kMaxImagesPerAxis)) {
+            throw std::invalid_argument(
+                "neighbor_pairs: the cutoff spans more than 1e6 periodic images along axis " +
+                std::to_string(k) + " (cutoff " + format_number(cutoff) + ", cell width " +
+                format_number(width) + ")");
+        }
+    }
+
+    // Fractional coordinates in the box. On a periodic axis the image count is
+    // what matters, so it is limited to kMaxFractional, as in neighbor_batch.
+    // A free axis is not wrapped: its box is origin-based, with length extent
+    // + cutoff, so the bin index is the coordinate over the cutoff, and only
+    // the shift (and sums of up to three shifts) must stay in int32.
+    for (std::size_t i = 0; i < n; ++i) {
+        const double* r = positions + 3 * i;
+        for (std::size_t k = 0; k < 3; ++k) {
+            const double f = r[0] * inv(0, k) + r[1] * inv(1, k) + r[2] * inv(2, k);
+            const double limit = pbc[k] ? kMaxFractional : kMaxFreeFractional;
+            if (!(std::abs(f) <= limit)) {
+                throw std::invalid_argument(
+                    std::string("neighbor_pairs: an atom lies more than ") +
+                    format_number(limit) + " cells from the origin along " +
+                    (pbc[k] ? "a periodic" : "a free") + " axis " + std::to_string(k));
+            }
+        }
+    }
+
+    for (std::size_t k = 0; k < 3; ++k) {
+        if (!pbc[k] && !(box.extent[k] <= kMaxExtentInCutoffs * cutoff)) {
+            throw std::invalid_argument(
+                "neighbor_pairs: the atoms span " + format_number(box.extent[k]) +
+                " along non-periodic axis " + std::to_string(k) + ", more than 1e6 cutoffs (" +
+                format_number(cutoff) + ")");
+        }
+    }
 }
 
 /// The sort key of a pair after its i: (j, S). D and d are functions of
@@ -305,6 +439,7 @@ NeighborPairs neighbor_pairs(const double* positions, std::size_t n, const Mat3&
     if (positions == nullptr) {
         throw std::invalid_argument("neighbor_pairs: positions is a null pointer");
     }
+    check_far_input(positions, n, cell, pbc, options.cutoff);
 
     // Search geometry: the original, or a copy scaled so that the cutoff is
     // above vesin's minimum. Scaling every coordinate and the cell by the same

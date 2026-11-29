@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -25,6 +26,7 @@
 #include "fastatoms/core/neighbor_internal.hpp"
 #include "fastatoms/core/neighbor_list.hpp"
 #include "testing.hpp"
+#include "vesin.h"
 
 using fastatoms::Atoms;
 using fastatoms::Cell;
@@ -902,7 +904,8 @@ FA_TEST(random_inputs_match_per_candidate_ase_displacement_bit_for_bit) {
 
         // Fractional positions: in the cell, a few cells around it, a few
         // atoms far out, everything far out, a cluster 1000 cells away, or
-        // atoms 2^21 cells out on either side.
+        // atoms 999000 cells out on either side (the limit is 1e6 cells on a
+        // periodic axis, check_far_input; a 2^21 offset is refused now).
         // Only periodic axes are spread, as S is zero on the others (and a
         // wide spread there makes vesin's search slow).
         std::vector<double> pos;
@@ -921,7 +924,7 @@ FA_TEST(random_inputs_match_per_candidate_ase_displacement_bit_for_bit) {
                 } else if (spread == 4) {
                     f[k] += 1000.0;
                 } else if (spread == 5 && unit(rng) < 0.3) {
-                    f[k] += unit(rng) < 0.5 ? 2097152.0 : -2097152.0;
+                    f[k] += unit(rng) < 0.5 ? 999000.0 : -999000.0;
                 }
             }
             const Vec3 r = f * cell;
@@ -955,6 +958,100 @@ FA_TEST(random_inputs_match_per_candidate_ase_displacement_bit_for_bit) {
         }
         FA_CHECK(identical(half, matched, "half"));
     }
+}
+
+/// Far-away input. The bounds are those of check_far_input in neighbor_list.cpp:
+/// 1e6 cutoffs of extent along a non-periodic axis and 1e6 cells from the origin
+/// along any axis.
+struct FarPattern {
+    const char* name;
+    Pbc pbc;
+};
+const FarPattern kFarPatterns[] = {
+    {"TTF", {{true, true, false}}},
+    {"TFF", {{true, false, false}}},
+    {"FFF", {{false, false, false}}},
+};
+
+FA_TEST(far_input_is_rejected_before_vesin_runs) {
+    const Mat3 cell = Mat3::diagonal(10.0, 10.0, 10.0);
+    Mat3 inf_cell = cell;
+    inf_cell(0, 0) = std::numeric_limits<double>::infinity();
+    const double inf = std::numeric_limits<double>::infinity();
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    for (const FarPattern& p : kFarPatterns) {
+        const Pbc& pbc = p.pbc;
+        FA_CHECK_THROWS(run({5, 5, 0, 5, 5, 1e100}, cell, pbc, 5.0), std::invalid_argument);
+        FA_CHECK_THROWS(run({5, 5, 0, 5, 5, 1e20}, cell, pbc, 5.0), std::invalid_argument);
+        FA_CHECK_THROWS(run({5, 5, 0, 5, 5, 4.0 * 1.01e6}, cell, pbc, 4.0), std::invalid_argument);
+        FA_CHECK_THROWS(run({nan, 5, 0, 5, 5, 3}, cell, pbc, 5.0), std::invalid_argument);
+        FA_CHECK_THROWS(run({5, 5, 0, 5, 5, inf}, cell, pbc, 5.0), std::invalid_argument);
+        FA_CHECK_THROWS(run({5, 5, 0, 5, 5, 3}, inf_cell, pbc, 5.0), std::invalid_argument);
+        // 1e7 cells of the 10 A cell along x (a periodic axis for TTF and TFF;
+        // for FFF it is 1e8 A of extent along a free axis).
+        FA_CHECK_THROWS(run({5, 5, 0, 1e8 + 5, 5, 0}, cell, pbc, 5.0), std::invalid_argument);
+    }
+}
+
+FA_TEST(far_input_within_bounds_matches_brute_force) {
+    // Extents up to 0.999 * 1e6 cutoffs along the free axis, and cells up to
+    // 1e6 along a periodic one, against the brute-force reference. The time
+    // bound is generous; it catches a search that stops being bounded.
+    const double cutoff = 4.0;
+    const Mat3 cell = Mat3::diagonal(10.0, 10.0, 10.0);
+    const double largest = 0.999e6 * cutoff;
+    const double zs[] = {1e4, -1e4, 1e6, -1e6, largest, -largest};
+    for (const FarPattern& p : kFarPatterns) {
+        for (const double z : zs) {
+            const std::vector<double> pos{5, 5, 0, 5, 5, 3, 2, 7, z / 2, 5, 5, z, 5, 5, z + 3};
+            const auto start = std::chrono::steady_clock::now();
+            const std::vector<Pair> got = pairs_of(run(pos, cell, p.pbc, cutoff));
+            const double seconds =
+                std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+            expect_same_pairs(got, brute_force(pos, cell, p.pbc, cutoff), p.name);
+            FA_CHECK(seconds < 10.0);
+        }
+    }
+}
+
+FA_TEST(periodic_image_at_the_fractional_limit_is_exact) {
+    // A periodic axis of 1e5 A with a cutoff of 1: vesin uses about 2e4 bins
+    // along x, and an atom at 9.9e5 cells has floor(f * n) of about 2e10, which
+    // overflows int32 in the unpatched cell list. It is 0.5 A from the origin
+    // modulo the cell, so the pair and its shift are known.
+    const Mat3 cell = Mat3::diagonal(1e5, 10.0, 10.0);
+    const Pbc pbc{{true, true, true}};
+    const std::vector<double> pos{0.0, 0.0, 0.0, 9.9e10 + 0.5, 0.0, 0.0};
+    const std::vector<Pair> got = pairs_of(run(pos, cell, pbc, 1.0));
+    FA_CHECK(got.size() == 2);
+    expect_same_pairs(got, brute_force(pos, cell, pbc, 1.0), "periodic image at 9.9e5 cells");
+}
+
+FA_TEST(vesin_cell_budget_bounds_an_anisotropic_box) {
+    // Direct vesin call on a box 1e100 A long along z, all periodic. Atoms are
+    // at z = 0, so the four pairs are the x-images at 5 A. Without the patch in
+    // cmake/Dependencies.cmake the z grid has about 1e68 bins, and this call
+    // would fail or run away.
+    const double points[2][3] = {{1.0, 1.0, 0.0}, {6.0, 1.0, 0.0}};
+    const double box[3][3] = {{10.0, 0.0, 0.0}, {0.0, 10.0, 0.0}, {0.0, 0.0, 1e100}};
+    const bool periodic[3] = {true, true, true};
+    VesinOptions options{};
+    options.cutoff = 6.0;
+    options.full = true;
+    options.sorted = true;
+    options.algorithm = VesinAutoAlgorithm;
+    options.skin = 0.0;
+    options.n_threads = 1;
+    options.return_shifts = true;
+    options.return_distances = false;
+    options.return_vectors = false;
+    VesinNeighborList list{};
+    const char* error = nullptr;
+    const int status = vesin_neighbors(points, 2, box, periodic, VesinDevice{VesinCPU, 0}, options,
+                                       &list, &error);
+    FA_CHECK(status == 0);
+    FA_CHECK(list.length == 4);
+    vesin_free(&list);
 }
 
 FA_TEST_MAIN()
