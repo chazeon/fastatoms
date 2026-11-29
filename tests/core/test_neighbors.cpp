@@ -1027,6 +1027,32 @@ FA_TEST(periodic_image_at_the_fractional_limit_is_exact) {
     expect_same_pairs(got, brute_force(pos, cell, pbc, 1.0), "periodic image at 9.9e5 cells");
 }
 
+FA_TEST(cutoff_height_limit_is_sixteen_cell_heights) {
+    // A 2 A cube: the face height is 2, so a cutoff of 34 spans 17 heights (refused) and
+    // a cutoff of 32 spans 16 (accepted, and checked against brute force).
+    const Mat3 cell = Mat3::diagonal(2.0, 2.0, 2.0);
+    const Pbc pbc{{true, true, true}};
+    const std::vector<double> pos{0.5, 0.5, 0.5, 1.5, 1.0, 0.25};
+    FA_CHECK_THROWS(run(pos, cell, pbc, 34.0), std::invalid_argument);
+    const std::vector<Pair> got = pairs_of(run(pos, cell, pbc, 32.0));
+    expect_same_pairs(got, brute_force(pos, cell, pbc, 32.0), "sixteen cell heights");
+}
+
+FA_TEST(predicted_output_cap_refuses_dense_input_before_search) {
+    // 20000 atoms in a 10 A cube with a cutoff of 5: about 4e8 * (4/3) pi 125 / 1000,
+    // i.e. 2.1e8 pairs, over the 5e7 cap. The check runs before any search.
+    std::mt19937_64 rng(20261130);
+    std::uniform_real_distribution<double> unit(0.0, 10.0);
+    std::vector<double> pos;
+    for (std::size_t k = 0; k < 3 * 20000; ++k) {
+        pos.push_back(unit(rng));
+    }
+    const Mat3 cell = Mat3::diagonal(10.0, 10.0, 10.0);
+    const Pbc pbc{{true, true, true}};
+    FA_CHECK_THROWS(run(pos, cell, pbc, 5.0), std::invalid_argument);
+    FA_CHECK_THROWS(run(pos, cell, pbc, 5.0, false), std::invalid_argument);
+}
+
 FA_TEST(vesin_cell_budget_bounds_an_anisotropic_box) {
     // Direct vesin call on a box 1e100 A long along z, all periodic. Atoms are
     // at z = 0, so the four pairs are the x-images at 5 A. Without the patch in

@@ -163,18 +163,31 @@ struct VesinBox {
 /// Limits on far-away input, checked by check_far_input before vesin runs.
 ///
 /// Extent along a non-periodic axis, in cutoffs: B = kMaxExtentInCutoffs.
-/// vesin's rescaling of a grid with N bins along one long axis, when the other
-/// axes are clamped to one bin, gives cbrt(MAX * N^2) = MAX^(1/3) * N^(2/3)
-/// bins, with MAX = MAX_NUMBER_OF_CELLS = 1e5. For N = 1e6 that is
-/// 46.4 * 1e4 = 4.64e5 bins, under the 1e6 target; B = 1e7 would give
-/// 46.4 * 4.64e4 = 2.15e6. The patched vesin also caps the product (see
-/// cmake/Dependencies.cmake), so the guard is not the only bound.
+/// vesin's CellList rescale (cpu_cell_list.cpp) sets the bin counts from the
+/// axis ratios, with MAX = MAX_NUMBER_OF_CELLS = 1e5. Take one long axis of N
+/// cutoffs and short axes at one bin:
+///  - If the long axis is the one that enters the denominator (z in the
+///    upstream code), its count is cbrt(MAX * N^2) = 46.4 * N^(2/3): 4.64e5
+///    bins at N = 1e6 (B = 1e6), 2.15e6 at N = 1e7. This is the bound B = 1e6
+///    is chosen for.
+///  - If the long axis is the other one, the short axis gets cbrt(MAX / N),
+///    which truncates to zero beyond N = MAX = 1e5 cutoffs; the >= 1 clamp then
+///    gives one bin there and the long axis keeps about N bins. The patch
+///    (cmake/Dependencies.cmake) caps the product and each count at MAX, so
+///    memory is bounded, but the bin count is then no bound on search time.
+///    The cutoff-height and predicted-output limits below are the bounds on
+///    time and output.
 constexpr double kMaxExtentInCutoffs = 1e6;
 
-/// Periodic images: cutoff / (width of the cell between its faces) along a
-/// periodic axis. vesin's search reaches ceil() of that many images to each
-/// side, and the products that hold them are int32, so this stays at 1e6.
-constexpr double kMaxImagesPerAxis = 1e6;
+/// Cutoff over the face height of the cell along a periodic axis, rounded up.
+/// vesin then searches that many cells to each side, so the search visits
+/// (2R+1)^3 cells per atom. 16 is the limit chosen here (the batch path refuses
+/// above 8); larger cutoffs should repeat the cell.
+constexpr double kMaxCutoffHeights = 16.0;
+
+/// Upper bound on the pairs a request may produce, in pairs. About 60 bytes per
+/// pair, so 5e7 pairs is about 3 GB of output.
+constexpr double kMaxPredictedPairs = 5e7;
 
 /// Fractional coordinate limit on a free axis, in cells of its origin-based box
 /// (see check_far_input). 2^28 keeps a shift, and the sum of three shifts in
@@ -197,7 +210,7 @@ constexpr double kMaxRoundoffInCutoffs = 1e-3;
 /// integer arithmetic. It only rejects: valid input is not changed. Runs
 /// before any allocation that depends on the input's magnitude.
 void check_far_input(const double* positions, std::size_t n, const Mat3& cell,
-                     const std::array<bool, 3>& pbc, double cutoff) {
+                     const std::array<bool, 3>& pbc, double cutoff, bool full) {
     for (std::size_t k = 0; k < 3 * n; ++k) {
         if (!std::isfinite(positions[k])) {
             throw std::invalid_argument("neighbor_pairs: positions must be finite");
@@ -245,11 +258,12 @@ void check_far_input(const double* positions, std::size_t n, const Mat3& cell,
     for (std::size_t k = 0; k < 3; ++k) {
         const double c0 = inv(0, k), c1 = inv(1, k), c2 = inv(2, k);
         const double width = 1.0 / std::sqrt(c0 * c0 + c1 * c1 + c2 * c2);
-        if (pbc[k] && !(cutoff / width <= kMaxImagesPerAxis)) {
+        const double heights = std::ceil(cutoff / width);
+        if (pbc[k] && !(heights <= kMaxCutoffHeights)) {
             throw std::invalid_argument(
-                "neighbor_pairs: the cutoff spans more than 1e6 periodic images along axis " +
-                std::to_string(k) + " (cutoff " + format_number(cutoff) + ", cell width " +
-                format_number(width) + ")");
+                "neighbor_pairs: the cutoff spans " + format_number(heights) +
+                " cell heights along axis " + std::to_string(k) +
+                "; at most 16 are supported (repeat the cell instead)");
         }
     }
 
@@ -279,6 +293,25 @@ void check_far_input(const double* positions, std::size_t n, const Mat3& cell,
                 " along non-periodic axis " + std::to_string(k) + ", more than 1e6 cutoffs (" +
                 format_number(cutoff) + ")");
         }
+    }
+
+    // Predicted output. N atoms in a volume V give about N^2 * (4/3) pi c^3 / V
+    // pairs in a full list, half that in a half list. V is |det| of the box
+    // vesin searches: the periodic cell, times for each free axis the atoms'
+    // extent plus the cutoff (twice the cutoff in mixed pbc, where vesin's box
+    // is wider). That is a density estimate, not a bound: clustered atoms can
+    // exceed it. Its job is to refuse requests whose output would be huge.
+    constexpr double kFourThirdsPi = 4.18879020478639098;
+    const double count = static_cast<double>(n);
+    double predicted = count * count * kFourThirdsPi * cutoff * cutoff * cutoff /
+                       std::abs(det);
+    if (!full) {
+        predicted *= 0.5;
+    }
+    if (!(predicted <= kMaxPredictedPairs)) {
+        throw std::invalid_argument("neighbor_pairs: would give about " +
+                                    format_number(predicted) + " pairs; at most " +
+                                    format_number(kMaxPredictedPairs) + " are supported");
     }
 }
 
@@ -439,7 +472,7 @@ NeighborPairs neighbor_pairs(const double* positions, std::size_t n, const Mat3&
     if (positions == nullptr) {
         throw std::invalid_argument("neighbor_pairs: positions is a null pointer");
     }
-    check_far_input(positions, n, cell, pbc, options.cutoff);
+    check_far_input(positions, n, cell, pbc, options.cutoff, options.full);
 
     // Search geometry: the original, or a copy scaled so that the cutoff is
     // above vesin's minimum. Scaling every coordinate and the cell by the same

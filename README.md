@@ -383,6 +383,12 @@ own integer shift). The result is compressed-sparse-row: pairs are sorted by
 `i`, so `first[a]:first[a+1]` is one atom's block. Pass `per_atom_cutoffs` (see
 `natural_cutoffs`) for covalent-radius bond detection.
 
+Deliberate difference from ASE: fastatoms refuses a cutoff spanning more than
+16 cell heights along a periodic axis (repeat the cell instead), and a request
+whose predicted output exceeds 5e7 pairs, where ASE would attempt both. It also
+refuses non-finite or far-away coordinates (see `neighbor_pairs` in
+`src/core/neighbor_list.cpp`); these raise `ValueError` in Python.
+
 Shifts refer to the positions you passed in, wrapped or not:
 
 ```

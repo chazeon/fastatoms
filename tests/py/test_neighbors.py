@@ -179,6 +179,23 @@ def test_far_coordinate_raises_value_error_quickly() -> None:
     assert time.perf_counter() - start < 1.0
 
 
+def test_predicted_output_over_cap_raises_value_error_quickly() -> None:
+    # 20000 atoms in a 10 A cube, cutoff 5: about 2.1e8 pairs, over the 5e7 cap.
+    # The check runs before any search.
+    rng = np.random.default_rng(20261130)
+    positions = rng.uniform(0.0, 10.0, size=(20000, 3))
+    atoms = fastatoms.Atoms(
+        numbers=[6] * 20000,
+        positions=positions,
+        cell=np.eye(3) * 10.0,
+        pbc=True,
+    )
+    start = time.perf_counter()
+    with pytest.raises(ValueError, match="pairs"):
+        fastatoms.neighbor_list("ijSd", atoms, 5.0)
+    assert time.perf_counter() - start < 2.0
+
+
 def test_tuple_order_follows_request() -> None:
     rng = np.random.default_rng(5000)
     cell = random_triclinic_cell(rng)
