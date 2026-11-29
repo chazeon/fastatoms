@@ -70,7 +70,11 @@ jobs:
 
       - name: uv sync (builds the extension with the dev group)
         env:
-          SKBUILD_CMAKE_DEFINE: FETCHCONTENT_BASE_DIR=${{ env.FETCHCONTENT_DIR }}
+          # Point at the sources the C++ step already fetched into FETCHCONTENT_DIR,
+          # not at FETCHCONTENT_BASE_DIR: the wheel's CMake would run a FetchContent
+          # sub-build in that directory with Ninja, which clashes with the Makefile
+          # sub-build from the C++ configure ("does not match the generator used previously").
+          SKBUILD_CMAKE_DEFINE: FASTATOMS_GEMMI_SOURCE_DIR=${{ env.FETCHCONTENT_DIR }}/gemmi-src;FASTATOMS_VESIN_SOURCE_DIR=${{ env.FETCHCONTENT_DIR }}/vesin-src;FASTATOMS_SPGLIB_SOURCE_DIR=${{ env.FETCHCONTENT_DIR }}/spglib-src
         run: uv sync --locked
 
       - name: Python gate (ruff, mypy --strict, pytest)
@@ -118,7 +122,11 @@ jobs:
 
       - name: uv sync (builds the extension with the dev group)
         env:
-          SKBUILD_CMAKE_DEFINE: FETCHCONTENT_BASE_DIR=${{ env.FETCHCONTENT_DIR }}
+          # Point at the sources the C++ step already fetched into FETCHCONTENT_DIR,
+          # not at FETCHCONTENT_BASE_DIR: the wheel's CMake would run a FetchContent
+          # sub-build in that directory with Ninja, which clashes with the Makefile
+          # sub-build from the C++ configure ("does not match the generator used previously").
+          SKBUILD_CMAKE_DEFINE: FASTATOMS_GEMMI_SOURCE_DIR=${{ env.FETCHCONTENT_DIR }}/gemmi-src;FASTATOMS_VESIN_SOURCE_DIR=${{ env.FETCHCONTENT_DIR }}/vesin-src;FASTATOMS_SPGLIB_SOURCE_DIR=${{ env.FETCHCONTENT_DIR }}/spglib-src
         run: uv sync --locked
 
       - name: pytest
