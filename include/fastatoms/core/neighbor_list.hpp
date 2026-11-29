@@ -47,6 +47,20 @@ struct NeighborPairs {
                                            const Mat3& cell, const std::array<bool, 3>& pbc,
                                            const NeighborOptions& options);
 
+/// The atoms neighbor_pairs refuses per atom, sorted by index: a non-finite
+/// coordinate, a rounding error at or above 1e-3 of the cutoff, a fractional
+/// coordinate beyond 1e6 cells on a periodic axis or 2^28 on a free one, or an
+/// atom outside the best window of 1e6 cutoffs along a free axis (the window
+/// holding the most atoms, the smallest start on ties). Removing the returned
+/// atoms and calling neighbor_pairs on the rest does not throw for any of
+/// these. Whole-input limits are not reported here: neighbor_pairs still
+/// refuses a cutoff over 16 cell heights or predicted output over 5e7 pairs,
+/// and a non-finite or singular cell throws here as it does there.
+/// \throws std::invalid_argument as neighbor_pairs does for those cases.
+[[nodiscard]] std::vector<std::size_t> far_atoms(const double* positions, std::size_t n,
+                                                 const Mat3& cell, const std::array<bool, 3>& pbc,
+                                                 double cutoff);
+
 /// Neighbour count per atom from `pairs` (length n).
 [[nodiscard]] std::vector<std::int32_t> coordination_numbers(const NeighborPairs& pairs,
                                                             std::size_t n);

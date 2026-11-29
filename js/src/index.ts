@@ -80,9 +80,9 @@ export interface KindPairCutoff {
 }
 
 /** A whole number in [0, 2**31 - 1], as a kind must be. */
-function wholeKind(value: unknown, what: string): number {
+function wholeKind(value: unknown, what: string, caller = "neighborListBatch"): number {
   if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > 2147483647) {
-    throw new Error(`neighborListBatch: ${what} must be whole numbers in [0, 2**31 - 1], got ${String(value)}`);
+    throw new Error(`${caller}: ${what} must be whole numbers in [0, 2**31 - 1], got ${String(value)}`);
   }
   return value;
 }
@@ -176,6 +176,81 @@ export function neighborListBatch(input: NeighborBatchInput): NeighborBatchResul
   return native(() =>
     module.neighborListBatch?.(kinds, pbc, pairKinds, cutoffs, positions, cells, frames, skin),
   ) as NeighborBatchResult;
+}
+
+/** The input of `farAtomsBatch`: the `neighborListBatch` input without the skin. */
+export type FarAtomsBatchInput = Omit<NeighborBatchInput, "skin">;
+
+/**
+ * The atoms `neighborListBatch` refuses per atom, frame by frame (the C++
+ * `far_atoms_batch`). Frame f owns `indices[offsets[f]]` to
+ * `indices[offsets[f + 1]]`; indices are sorted within a frame. An atom is far
+ * when it has a non-finite coordinate, or when its kind is listed in `pairs` and
+ * its fractional coordinate is beyond 1e6 cells. Removing those atoms from a
+ * frame leaves that frame without a per-atom refusal. Whole-frame refusals (a
+ * singular cell, a cutoff over 8 cell widths, predicted output over 5e7 pairs)
+ * still throw from `neighborListBatch`.
+ */
+export interface FarAtomsBatchResult {
+  offsets: Uint32Array;
+  indices: Int32Array;
+}
+
+/**
+ * The atoms `neighborList` refuses per atom (the C++ `far_atoms`), sorted: a
+ * non-finite coordinate, a rounding error at or above 1e-3 of the cutoff, a
+ * fractional coordinate beyond 1e6 cells (periodic) or 2^28 (free), or an atom
+ * outside the best window of 1e6 cutoffs along a free axis. Removing them makes
+ * `neighborList` accept the rest. Whole-input limits (a cutoff over 16 cell
+ * heights, predicted output over 5e7 pairs, a non-finite or singular cell) still
+ * throw from `neighborList`.
+ *
+ * @example
+ *   const bad = farAtoms(atoms, 3.0);
+ */
+export function farAtoms(atoms: Atoms, cutoff: number): Int32Array {
+  const module = requireModule();
+  if (typeof module.farAtoms !== "function") {
+    throw new Error("farAtoms is not compiled into this build (FASTATOMS_WITH_NEIGHBORS=OFF)");
+  }
+  const handle = atoms.rawHandle();
+  return native(() => module.farAtoms?.(handle, cutoff)) as Int32Array;
+}
+
+/**
+ * The per-frame far atoms of a batch: the C++ `far_atoms_batch`, with the same
+ * input as `neighborListBatch` (the listed kinds come from `pairs`). See
+ * `FarAtomsBatchResult`.
+ */
+export function farAtomsBatch(input: FarAtomsBatchInput): FarAtomsBatchResult {
+  const module = requireModule();
+  if (typeof module.farAtomsBatch !== "function") {
+    throw new Error("farAtomsBatch is not compiled into this build (FASTATOMS_WITH_NEIGHBORS=OFF)");
+  }
+  const n = input.kinds.length;
+  const frames = input.cells.length / 9;
+  if (!Number.isInteger(frames)) {
+    throw new Error("farAtomsBatch: cells must hold 9 values per frame");
+  }
+  if (input.positions.length !== frames * n * 3) {
+    throw new Error(
+      `farAtomsBatch: positions must hold ${frames} frames of ${n} atoms * 3 values, got ${input.positions.length}`,
+    );
+  }
+  const kinds = Int32Array.from(Array.from(input.kinds, (k) => wholeKind(k, "kinds", "farAtomsBatch")));
+  const pairKinds = new Int32Array(2 * input.pairs.length);
+  const cutoffs = new Float64Array(input.pairs.length);
+  input.pairs.forEach((pair, p) => {
+    pairKinds[2 * p] = wholeKind(pair.a, "pair kinds", "farAtomsBatch");
+    pairKinds[2 * p + 1] = wholeKind(pair.b, "pair kinds", "farAtomsBatch");
+    cutoffs[p] = pair.cutoff;
+  });
+  const positions = input.positions instanceof Float64Array ? input.positions : Float64Array.from(input.positions);
+  const cells = input.cells instanceof Float64Array ? input.cells : Float64Array.from(input.cells);
+  const pbc = Array.from(input.pbc, (flag) => Boolean(flag));
+  return native(() =>
+    module.farAtomsBatch?.(kinds, pbc, pairKinds, cutoffs, positions, cells, frames),
+  ) as FarAtomsBatchResult;
 }
 
 const KNOWN_QUANTITIES = new Set<string>(["i", "j", "S", "d", "D"]);

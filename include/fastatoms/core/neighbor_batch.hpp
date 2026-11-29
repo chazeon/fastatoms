@@ -71,4 +71,25 @@ struct NeighborBatch {
                                                  const double* positions, const double* cells,
                                                  std::size_t n_frames, double skin = 0.0);
 
+/// The atoms neighbor_pairs_batch refuses per atom, frame by frame.
+struct FarAtomsBatch {
+    std::vector<std::size_t> offsets;  ///< n_frames + 1 entries; frame f owns indices[offsets[f] : offsets[f+1]]
+    std::vector<std::int32_t> indices; ///< sorted atom indices within each frame
+};
+
+/// The per-atom refusals of neighbor_pairs_batch, with the same arguments. An
+/// atom is far in a frame when it has a non-finite coordinate, or when it is
+/// listed (its kind is in a pair) and its fractional coordinate exceeds 1e6
+/// cells on some axis. Removing the far atoms of a frame leaves the batch
+/// without a per-atom refusal for that frame. The whole-frame refusals (a
+/// singular cell, a cutoff over 8 cell widths, too many listed kinds, and the
+/// predicted-output cap) are not reported here.
+/// \throws std::invalid_argument as neighbor_pairs_batch does for a negative
+///         kind, a bad cutoff, or a non-finite cell.
+[[nodiscard]] FarAtomsBatch far_atoms_batch(const std::vector<std::int32_t>& kinds,
+                                            const std::array<bool, 3>& pbc,
+                                            const std::vector<KindPair>& pairs,
+                                            const double* positions, const double* cells,
+                                            std::size_t n_frames);
+
 }  // namespace fastatoms

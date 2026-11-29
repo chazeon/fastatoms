@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <limits>
 #include <map>
 #include <random>
@@ -465,6 +466,131 @@ FA_TEST(batch_many_kinds_bounds_the_bin_table) {
     const std::vector<Entry> expect = reference_frame(kinds, cell, positions, pairs);
     FA_CHECK(!expect.empty());
     check_frame(out, 0, expect);
+}
+
+FA_TEST(far_atoms_batch_rules_are_per_atom_and_fractional_only_for_listed_kinds) {
+    // Kinds 0 and 1 are listed (pair 0-1), kind 2 is not. Cell 10 A, all periodic.
+    const Pbc pbc{{true, true, true}};
+    const std::vector<std::int32_t> kinds{0, 1, 2, 0};
+    const std::vector<KindPair> pairs{{0, 1, 2.0}};
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const std::vector<double> cells{10, 0, 0, 0, 10, 0, 0, 0, 10, 10, 0, 0, 0, 10, 0, 0, 0, 10};
+    const std::vector<double> positions{
+        nan, 5, 5,            // frame 0, atom 0 (listed): non-finite
+        2e7 + 5, 5, 5,        // atom 1 (listed): f = 2e6 cells
+        2e7 + 5, 5, 5,        // atom 2 (not listed): not checked fractionally
+        5, 5, 5,              // atom 3 (listed): fine
+        1, 1, 1,  2, 2, 2,  3, 3, 3,  4, nan, 4,  // frame 1: atom 3 (listed) non-finite
+    };
+    // Frame 1 has atoms 0..3 at (1,1,1), (2,2,2), (3,3,3), (4,nan,4): only atom 3 is far.
+    const FarAtomsBatch far = far_atoms_batch(kinds, pbc, pairs, positions.data(), cells.data(), 2);
+    FA_CHECK(far.offsets == (std::vector<std::size_t>{0, 2, 3}));
+    FA_CHECK(far.indices == (std::vector<std::int32_t>{0, 1, 3}));
+
+    // An unlisted atom with a non-finite coordinate is far in every frame.
+    const std::vector<double> unlisted_nan{5, 5, 5, 5, 5, 5, nan, 5, 5, 5, 5, 5};
+    const FarAtomsBatch unlisted = far_atoms_batch(kinds, pbc, pairs, unlisted_nan.data(),
+                                                   cells.data(), 1);
+    FA_CHECK(unlisted.indices == (std::vector<std::int32_t>{2}));
+
+    // With no pairs no fractional check runs, as neighbor_pairs_batch does.
+    const std::vector<double> none{2e7 + 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5};
+    const FarAtomsBatch no_pairs = far_atoms_batch(kinds, pbc, {}, none.data(), cells.data(), 1);
+    FA_CHECK(no_pairs.indices.empty());
+}
+
+FA_TEST(far_atoms_batch_removal_lets_the_batch_match_the_reference) {
+    // Per frame: drop that frame's far atoms, then the batch on the kept atoms
+    // must succeed and match the reference on them.
+    std::mt19937 rng(20261204);
+    const std::vector<KindPair> pairs{{0, 1, 2.5}, {1, 1, 2.5}};
+    int tested = 0;
+    int with_outliers = 0;
+    for (int trial = 0; trial < 60; ++trial) {
+        const Pbc pbc{{(trial & 1) != 0, (trial & 2) != 0, (trial & 4) != 0}};
+        const std::size_t n = 6 + static_cast<std::size_t>(trial % 7);
+        const std::size_t frames = 3;
+        Batch b = random_batch(rng, n, frames, 6.0, 0.2, 3, 0.15, false, pbc);
+        std::uniform_int_distribution<std::size_t> pick(0, n - 1);
+        std::uniform_int_distribution<int> kind_of(0, 2);
+        std::uniform_int_distribution<int> how(0, 2);
+        std::uniform_real_distribution<double> coin(0.0, 1.0);
+        for (std::size_t f = 0; f < frames; ++f) {
+            if (coin(rng) < 0.5) continue;
+            const std::size_t a = pick(rng);
+            b.kinds[a] = 0;  // a listed kind, so the fractional rule applies to it
+            double& x = b.positions[3 * n * f + 3 * a];
+            switch (how(rng)) {
+                case 0: x = std::numeric_limits<double>::quiet_NaN(); break;
+                case 1: x += 2e7; break;
+                default: x += 1e100; break;
+            }
+            ++with_outliers;
+        }
+        (void)kind_of;
+
+        const FarAtomsBatch far =
+            far_atoms_batch(b.kinds, pbc, pairs, b.positions.data(), b.cells.data(), frames);
+        FA_CHECK(far.offsets.size() == frames + 1);
+        for (std::size_t f = 0; f < frames; ++f) {
+            std::vector<bool> drop(n, false);
+            for (std::size_t k = far.offsets[f]; k < far.offsets[f + 1]; ++k) {
+                drop[static_cast<std::size_t>(far.indices[k])] = true;
+            }
+            std::vector<std::int32_t> kinds_kept;
+            std::vector<double> pos_kept;
+            for (std::size_t a = 0; a < n; ++a) {
+                if (drop[a]) continue;
+                kinds_kept.push_back(b.kinds[a]);
+                for (std::size_t c = 0; c < 3; ++c) {
+                    pos_kept.push_back(b.positions[3 * n * f + 3 * a + c]);
+                }
+            }
+            if (kinds_kept.empty()) continue;
+            const std::vector<double> cell_f(b.cells.begin() + 9 * f, b.cells.begin() + 9 * (f + 1));
+            const Mat3 cell_m{cell_f[0], cell_f[1], cell_f[2], cell_f[3], cell_f[4],
+                              cell_f[5], cell_f[6], cell_f[7], cell_f[8]};
+            NeighborBatch single;
+            try {
+                single = neighbor_pairs_batch(kinds_kept, pbc, pairs, pos_kept.data(), cell_f.data(), 1);
+            } catch (const std::exception& error) {
+                std::printf("    trial %d frame %zu: batch threw on the kept atoms: %s\n", trial, f,
+                            error.what());
+                FA_CHECK(false);
+                continue;
+            }
+            const Cell cell(cell_m, pbc);
+            const std::vector<Entry> expect = reference_frame(kinds_kept, cell, pos_kept, pairs);
+            if (expect.empty()) {
+                FA_CHECK(batch_frame(single, 0).empty());
+            } else {
+                check_frame(single, 0, expect);
+            }
+            ++tested;
+        }
+    }
+    FA_CHECK(with_outliers >= 40);
+    FA_CHECK(tested >= 100);
+}
+
+FA_TEST(batch_output_cap_refuses_a_dense_frame_before_search) {
+    // 20000 listed atoms in a 10 A cube, cutoff 5: about 4e8 * (4/3) pi 125 / 1000 / 2
+    // = 1.05e8 pairs per frame, over the 5e7 cap. The frame is refused before the
+    // search runs.
+    std::mt19937_64 rng(20261205);
+    std::uniform_real_distribution<double> unit(0.0, 10.0);
+    std::vector<double> positions;
+    for (std::size_t k = 0; k < 3 * 20000; ++k) {
+        positions.push_back(unit(rng));
+    }
+    const std::vector<std::int32_t> kinds(20000, 0);
+    const std::vector<double> cells{10, 0, 0, 0, 10, 0, 0, 0, 10};
+    const std::array<bool, 3> pbc{{true, true, true}};
+    const std::vector<KindPair> pairs{{0, 0, 5.0}};
+    FA_CHECK_THROWS(neighbor_pairs_batch(kinds, pbc, pairs, positions.data(), cells.data(), 1),
+                    std::invalid_argument);
+    // The atoms are valid, so far_atoms_batch reports nothing for them.
+    FA_CHECK(far_atoms_batch(kinds, pbc, pairs, positions.data(), cells.data(), 1).indices.empty());
 }
 
 FA_TEST_MAIN()

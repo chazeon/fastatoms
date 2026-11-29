@@ -1053,6 +1053,117 @@ FA_TEST(predicted_output_cap_refuses_dense_input_before_search) {
     FA_CHECK_THROWS(run(pos, cell, pbc, 5.0, false), std::invalid_argument);
 }
 
+std::vector<std::size_t> far_of(const std::vector<double>& pos, const Mat3& cell, const Pbc& pbc,
+                                double cutoff) {
+    return fastatoms::far_atoms(pos.data(), pos.size() / 3, cell, pbc, cutoff);
+}
+
+FA_TEST(far_atoms_each_per_atom_rule_on_its_own) {
+    const Mat3 cell = Mat3::diagonal(10.0, 10.0, 10.0);
+    const Pbc ttf{{true, true, false}};
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    // A non-finite coordinate.
+    FA_CHECK(far_of({5, 5, 0, nan, 5, 3}, cell, ttf, 5.0) == std::vector<std::size_t>{1});
+    // A periodic atom 2e6 cells out (f = 2e6 > 1e6 on x).
+    FA_CHECK(far_of({5, 5, 0, 5, 5, 3, 2e7 + 5, 5, 0}, cell, ttf, 5.0) ==
+             std::vector<std::size_t>{2});
+    // A free-axis atom at 1e100: refused by the rounding rule.
+    FA_CHECK(far_of({5, 5, 0, 5, 5, 3, 5, 5, 1e100}, cell, ttf, 5.0) ==
+             std::vector<std::size_t>{2});
+    // A free-axis atom at 1e7 next to a cluster: outside the 1e6-cutoff window.
+    const Pbc ffff{{false, false, false}};
+    std::vector<double> cluster_and_outliers;
+    for (int a = 0; a < 6; ++a) {
+        cluster_and_outliers.insert(cluster_and_outliers.end(), {0.5 * a, 0.25 * a, 0.2 * a});
+    }
+    cluster_and_outliers.insert(cluster_and_outliers.end(), {1.0, 1.0, 1e7, 2.0, 2.0, 1e7 + 1.0});
+    FA_CHECK(far_of(cluster_and_outliers, cell, ffff, 4.0) == (std::vector<std::size_t>{6, 7}));
+}
+
+FA_TEST(far_atoms_window_tie_takes_the_smallest_start) {
+    // Two groups of three along z, 1e7 apart; the window of 4e6 holds three of
+    // either group, so the group at the smaller coordinate is kept.
+    const Mat3 cell = Mat3::diagonal(10.0, 10.0, 10.0);
+    const Pbc none{{false, false, false}};
+    const std::vector<double> low_first{1, 1, 0.0, 2, 2, 0.5, 3, 3, 1.0,
+                                        4, 4, 1e7, 5, 5, 1e7 + 0.5, 6, 6, 1e7 + 1.0};
+    FA_CHECK(far_of(low_first, cell, none, 4.0) == (std::vector<std::size_t>{3, 4, 5}));
+    // The same groups with the high one first: now the low group (indices 3..5) is far.
+    const std::vector<double> high_first{1, 1, 1e7, 2, 2, 1e7 + 0.5, 3, 3, 1e7 + 1.0,
+                                         4, 4, 0.0, 5, 5, 0.5, 6, 6, 1.0};
+    FA_CHECK(far_of(high_first, cell, none, 4.0) == (std::vector<std::size_t>{0, 1, 2}));
+}
+
+FA_TEST(far_atoms_is_empty_for_valid_input) {
+    std::mt19937_64 rng(20261203);
+    std::uniform_real_distribution<double> unit(0.0, 10.0);
+    std::vector<double> pos;
+    for (std::size_t k = 0; k < 3 * 40; ++k) {
+        pos.push_back(unit(rng));
+    }
+    const Mat3 cell = Mat3::diagonal(10.0, 10.0, 10.0);
+    FA_CHECK(far_of(pos, cell, Pbc{{true, true, true}}, 3.0).empty());
+    FA_CHECK(far_of(pos, cell, Pbc{{false, false, false}}, 3.0).empty());
+}
+
+FA_TEST(far_atoms_removal_lets_neighbor_pairs_match_brute_force) {
+    // 200 seeded inputs with outliers injected, every pbc pattern. Removing the
+    // far atoms must leave an input neighbor_pairs accepts, and its pairs must
+    // equal the brute force on the kept atoms.
+    std::mt19937_64 rng(20261201);
+    std::uniform_real_distribution<double> unit(0.0, 1.0);
+    std::uniform_real_distribution<double> offset(-5.0, 5.0);
+    std::uniform_real_distribution<double> cutoff_draw(2.0, 4.0);
+    int with_outliers = 0;
+    for (int trial = 0; trial < 200; ++trial) {
+        const Mat3 cell = random_skewed_cell(rng);
+        const Pbc pbc{{(trial & 1) != 0, (trial & 2) != 0, (trial & 4) != 0}};
+        const std::size_t n = 2 + static_cast<std::size_t>(rng() % 11);
+        const double cutoff = cutoff_draw(rng);
+        std::vector<double> pos;
+        for (std::size_t a = 0; a < n; ++a) {
+            Vec3 r{offset(rng), offset(rng), offset(rng)};
+            for (std::size_t k = 0; k < 3; ++k) {
+                if (pbc[k]) {
+                    r = r + cell.row(k) * (unit(rng) - 0.5);
+                }
+            }
+            pos.insert(pos.end(), {r.x, r.y, r.z});
+        }
+        // Outliers: one or two atoms moved far along a random axis, or NaN.
+        const std::size_t outliers = (trial % 2 == 0) ? 1 + static_cast<std::size_t>(rng() % 2) : 0;
+        for (std::size_t o = 0; o < outliers; ++o) {
+            const std::size_t a = static_cast<std::size_t>(rng() % n);
+            const std::size_t axis = static_cast<std::size_t>(rng() % 3);
+            switch (rng() % 3) {
+                case 0: pos[3 * a + axis] = std::numeric_limits<double>::quiet_NaN(); break;
+                case 1: pos[3 * a + axis] += 2e7; break;
+                default: pos[3 * a + axis] += 1e100; break;
+            }
+        }
+        with_outliers += outliers > 0 ? 1 : 0;
+
+        const std::vector<std::size_t> far = far_of(pos, cell, pbc, cutoff);
+        std::vector<double> kept;
+        for (std::size_t a = 0; a < n; ++a) {
+            if (!std::binary_search(far.begin(), far.end(), a)) {
+                kept.insert(kept.end(), {pos[3 * a], pos[3 * a + 1], pos[3 * a + 2]});
+            }
+        }
+        NeighborPairs got;
+        try {
+            got = run(kept, cell, pbc, cutoff);
+        } catch (const std::exception& error) {
+            std::printf("    trial %d: neighbor_pairs threw on the kept atoms: %s\n", trial,
+                        error.what());
+            FA_CHECK(false);
+            continue;
+        }
+        expect_same_pairs(pairs_of(got), brute_force(kept, cell, pbc, cutoff), "far removal");
+    }
+    FA_CHECK(with_outliers >= 90);
+}
+
 FA_TEST(vesin_cell_budget_bounds_an_anisotropic_box) {
     // Direct vesin call on a box 1e100 A long along z, all periodic. Atoms are
     // at z = 0, so the four pairs are the x-images at 5 A. Without the patch in

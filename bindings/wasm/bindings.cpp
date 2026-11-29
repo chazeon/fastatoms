@@ -894,6 +894,64 @@ val neighbor_batch_js(const val& kinds, const val& pbc, const val& pair_kinds, c
         return out;
     });
 }
+
+/// The atoms neighbor_list refuses per atom (fastatoms/core/neighbor_list.hpp),
+/// as an Int32Array of sorted indices. Removing them lets neighborList run.
+val far_atoms_js(const fa::Atoms& atoms, double cutoff) {
+    return guarded([&] {
+        const std::vector<std::size_t> far = fa::far_atoms(atoms.positions_data(), atoms.size(),
+                                                           atoms.cell().matrix(), atoms.pbc(), cutoff);
+        std::vector<std::int32_t> idx(far.begin(), far.end());
+        return int32_copy(idx.data(), idx.size());
+    });
+}
+
+/// The atoms neighbor_pairs_batch refuses per atom, frame by frame (the same
+/// arguments as neighbor_batch_js, without the skin). Returns { offsets
+/// (Uint32Array, n_frames + 1), indices (Int32Array, sorted within a frame) }.
+val far_atoms_batch_js(const val& kinds, const val& pbc, const val& pair_kinds, const val& cutoffs,
+                       const val& positions, const val& cells, std::size_t n_frames) {
+    return guarded([&] {
+        const std::size_t n = js_length(kinds);
+        const std::size_t np = js_length(cutoffs);
+        if (js_length(pair_kinds) != 2 * np) {
+            throw std::invalid_argument("farAtomsBatch: pairKinds must hold 2 entries per cutoff");
+        }
+        if (js_length(positions) != 3 * n * n_frames) {
+            throw std::invalid_argument("farAtomsBatch: positions must hold n_frames * N * 3 values");
+        }
+        if (js_length(cells) != 9 * n_frames) {
+            throw std::invalid_argument("farAtomsBatch: cells must hold n_frames * 9 values");
+        }
+        const Source kind_src = prepare_source<std::int32_t>(kinds);
+        const Source pair_src = prepare_source<std::int32_t>(pair_kinds);
+        const Source cutoff_src = prepare_source<double>(cutoffs);
+        const Source pos_src = prepare_source<double>(positions);
+        const Source cell_src = prepare_source<double>(cells);
+        std::vector<std::int32_t> kind_v(n);
+        copy_in(kind_src, kind_v.data(), n);
+        std::vector<std::int32_t> pair_v(2 * np);
+        copy_in(pair_src, pair_v.data(), 2 * np);
+        std::vector<double> cutoff_v(np);
+        copy_in(cutoff_src, cutoff_v.data(), np);
+        std::vector<double> pos_v(3 * n * n_frames);
+        copy_in(pos_src, pos_v.data(), 3 * n * n_frames);
+        std::vector<double> cell_v(9 * n_frames);
+        copy_in(cell_src, cell_v.data(), 9 * n_frames);
+
+        std::vector<fa::KindPair> pairs(np);
+        for (std::size_t p = 0; p < np; ++p) {
+            pairs[p] = {pair_v[2 * p], pair_v[2 * p + 1], cutoff_v[p]};
+        }
+        const fa::FarAtomsBatch batch =
+            fa::far_atoms_batch(kind_v, pbc_from(pbc), pairs, pos_v.data(), cell_v.data(), n_frames);
+        std::vector<std::uint32_t> offsets(batch.offsets.begin(), batch.offsets.end());
+        val out = val::object();
+        out.set("offsets", uint32_copy(offsets.data(), offsets.size()));
+        out.set("indices", int32_copy(batch.indices.data(), batch.indices.size()));
+        return out;
+    });
+}
 #endif
 
 // ---------------------------------------------------------------------------
@@ -1033,6 +1091,8 @@ EMSCRIPTEN_BINDINGS(fastatoms) {
 #ifdef FASTATOMS_WITH_NEIGHBORS
     function("neighborList", &neighbor_list_js);
     function("neighborListBatch", &neighbor_batch_js);
+    function("farAtoms", &far_atoms_js);
+    function("farAtomsBatch", &far_atoms_batch_js);
 #endif
     function("hasSymmetry", &has_symmetry_js);
 #ifdef FASTATOMS_WITH_SYMMETRY

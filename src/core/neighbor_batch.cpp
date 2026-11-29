@@ -11,6 +11,7 @@
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "fastatoms/core/cell.hpp"
 #include "fastatoms/core/neighbor_internal.hpp"
@@ -21,7 +22,10 @@ namespace {
 using neighbor_detail::ase_image;
 using neighbor_detail::check_periodic_cell;
 using neighbor_detail::ShiftTable;
-using neighbor_detail::kMaxFractional;
+using neighbor_detail::format_number;
+using neighbor_detail::fractional_violation;
+using neighbor_detail::kMaxPredictedPairs;
+using neighbor_detail::predicted_pairs;
 using Pbc = std::array<bool, 3>;
 using Ints3 = std::array<int, 3>;
 using Doubles3 = std::array<double, 3>;
@@ -167,32 +171,40 @@ void split_bin(int u, int nb, int& q, int& s) {
 }
 
 /// Error for a frame, in the type neighbor_pairs uses for bad input.
-[[noreturn]] void frame_error(std::size_t frame, const char* what) {
+[[noreturn]] void frame_error(std::size_t frame, const std::string& what) {
     throw std::invalid_argument("neighbor_pairs_batch: frame " + std::to_string(frame) + ": " + what);
+}
+
+/// The inverse of a frame's search box, and the widths between its faces; a
+/// width that is not finite and positive refuses the frame. Shared with
+/// far_atoms_batch so that both see the same box.
+[[nodiscard]] Mat3 frame_inverse_of(const Mat3& box, std::size_t frame, Doubles3& width) {
+    const Mat3 inv = Cell(box).inverse_matrix();
+    for (std::size_t k = 0; k < 3; ++k) {
+        const double c0 = inv(0, k), c1 = inv(1, k), c2 = inv(2, k);
+        width[k] = 1.0 / std::sqrt(c0 * c0 + c1 * c1 + c2 * c2);
+        if (!std::isfinite(width[k]) || !(width[k] > 0.0)) {
+            frame_error(frame, "the cell is too small or too large to search");
+        }
+    }
+    return inv;
 }
 
 /// Fractional coordinates of every used atom in the frame's box.
 void set_frame(const Plan& plan, const Mat3& cell, const double* x, Geometry& g) {
     check_periodic_cell(cell, plan.pbc);
     g.box = search_box(cell, plan.pbc);
-    const Mat3 inv = Cell(g.box).inverse_matrix();
-    for (std::size_t k = 0; k < 3; ++k) {
-        const double c0 = inv(0, k), c1 = inv(1, k), c2 = inv(2, k);
-        g.width[k] = 1.0 / std::sqrt(c0 * c0 + c1 * c1 + c2 * c2);
-        if (!std::isfinite(g.width[k]) || !(g.width[k] > 0.0)) {
-            frame_error(g.frame, "the cell is too small or too large to search");
-        }
-    }
+    const Mat3 inv = frame_inverse_of(g.box, g.frame, g.width);
     g.raw.resize(plan.n_atoms);
     g.frac.resize(plan.n_atoms);
     g.wrap.resize(plan.n_atoms);
     for (const int i : plan.used_atoms) {
         const double* r = x + 3 * static_cast<std::size_t>(i);
         for (std::size_t k = 0; k < 3; ++k) {
-            const double f = r[0] * inv(0, k) + r[1] * inv(1, k) + r[2] * inv(2, k);
-            if (!(std::abs(f) <= kMaxFractional)) {
+            if (fractional_violation(inv, r) >= 0) {
                 frame_error(g.frame, "an atom lies more than 1e6 cells from the origin");
             }
+            const double f = r[0] * inv(0, k) + r[1] * inv(1, k) + r[2] * inv(2, k);
             g.raw[i][k] = f;
             g.frac[i][k] = f;
             g.wrap[i][k] = 0;
@@ -202,6 +214,40 @@ void set_frame(const Plan& plan, const Mat3& cell, const double* x, Geometry& g)
                 g.frac[i][k] = f - n;
             }
         }
+    }
+}
+
+/// Refuses a frame whose predicted output is over kMaxPredictedPairs, before any
+/// search. Only listed atoms count, at the largest kind-pair cutoff plus the
+/// skin. The volume is |det| of the frame's search box, with each free row
+/// scaled to the listed atoms' extent plus that cutoff (as neighbor_pairs
+/// does with vesin's box). Half the full-list estimate: the batch emits each
+/// pair once. Per frame only: the total over frames scales with their number.
+void check_frame_output(const Plan& plan, const double* x, const Geometry& g) {
+    const double cutoff = plan.cutoff_max + plan.skin;
+    std::array<Vec3, 3> rows{g.box.row(0), g.box.row(1), g.box.row(2)};
+    for (std::size_t k = 0; k < 3; ++k) {
+        if (plan.pbc[k]) {
+            continue;
+        }
+        // A free row of search_box is a unit vector along which the listed
+        // atoms are projected.
+        const Vec3 unit = rows[k];
+        double lo = std::numeric_limits<double>::infinity();
+        double hi = -std::numeric_limits<double>::infinity();
+        for (const int i : plan.used_atoms) {
+            const double* r = x + 3 * static_cast<std::size_t>(i);
+            const double p = dot(unit, Vec3{r[0], r[1], r[2]});
+            lo = std::min(lo, p);
+            hi = std::max(hi, p);
+        }
+        rows[k] = unit * (hi - lo + cutoff);
+    }
+    const double volume = std::abs(Mat3::from_rows(rows[0], rows[1], rows[2]).determinant());
+    const double predicted = predicted_pairs(plan.used_atoms.size(), cutoff, volume, false);
+    if (!(predicted <= kMaxPredictedPairs)) {
+        frame_error(g.frame, "would give about " + format_number(predicted) + " pairs; at most " +
+                                 format_number(kMaxPredictedPairs) + " are supported");
     }
 }
 
@@ -464,14 +510,10 @@ void measure(const Plan& plan, const Mat3& cell, const double* x, Geometry& g,
     }
 }
 
-}  // namespace
-
-NeighborBatch neighbor_pairs_batch(const std::vector<std::int32_t>& kinds, const Pbc& pbc,
-                                   const std::vector<KindPair>& pairs, const double* positions,
-                                   const double* cells, std::size_t n_frames, double skin) {
-    if (!std::isfinite(skin) || skin < 0.0) {
-        throw std::invalid_argument("neighbor_pairs_batch: skin must be finite and not negative");
-    }
+/// Kinds and kind pairs validated as neighbor_pairs_batch does, with repeated
+/// kind pairs (either order) merged to the larger cutoff. Keys are (min, max).
+[[nodiscard]] std::map<std::pair<std::int32_t, std::int32_t>, double> merge_kind_pairs(
+    const std::vector<std::int32_t>& kinds, const std::vector<KindPair>& pairs) {
     for (const std::int32_t k : kinds) {
         if (k < 0) {
             throw std::invalid_argument("neighbor_pairs_batch: kinds must be non-negative");
@@ -491,6 +533,18 @@ NeighborBatch neighbor_pairs_batch(const std::vector<std::int32_t>& kinds, const
             it->second = std::max(it->second, p.cutoff);
         }
     }
+    return merged;
+}
+
+}  // namespace
+
+NeighborBatch neighbor_pairs_batch(const std::vector<std::int32_t>& kinds, const Pbc& pbc,
+                                   const std::vector<KindPair>& pairs, const double* positions,
+                                   const double* cells, std::size_t n_frames, double skin) {
+    if (!std::isfinite(skin) || skin < 0.0) {
+        throw std::invalid_argument("neighbor_pairs_batch: skin must be finite and not negative");
+    }
+    const auto merged = merge_kind_pairs(kinds, pairs);
 
     // Slots: the listed kinds in ascending order.
     std::vector<std::int32_t> listed;
@@ -556,6 +610,7 @@ NeighborBatch neighbor_pairs_batch(const std::vector<std::int32_t>& kinds, const
         g.frame = f;
         if (!plan.pairs.empty() && !plan.used_atoms.empty()) {
             set_frame(plan, cell, x, g);
+            check_frame_output(plan, x, g);
             if (plan.skin == 0.0 || !ref.valid || must_rebuild(plan, ref, g)) {
                 build_cells(plan, cell, g);
                 if (plan.skin > 0.0) {
@@ -573,6 +628,72 @@ NeighborBatch neighbor_pairs_batch(const std::vector<std::int32_t>& kinds, const
             }
         }
         out.offsets.push_back(out.size());
+    }
+    return out;
+}
+
+FarAtomsBatch far_atoms_batch(const std::vector<std::int32_t>& kinds, const Pbc& pbc,
+                              const std::vector<KindPair>& pairs, const double* positions,
+                              const double* cells, std::size_t n_frames) {
+    // The same checks, in the same order, as neighbor_pairs_batch, and the same
+    // per-atom rules: a non-finite coordinate (any atom), and a fractional
+    // coordinate beyond kMaxFractional (listed-kind atoms only, in frames that
+    // have pairs and listed atoms, as set_frame checks them).
+    const auto merged = merge_kind_pairs(kinds, pairs);
+    std::vector<std::int32_t> listed;
+    for (const auto& [key, cutoff] : merged) {
+        listed.push_back(key.first);
+        listed.push_back(key.second);
+    }
+    std::sort(listed.begin(), listed.end());
+    listed.erase(std::unique(listed.begin(), listed.end()), listed.end());
+    const std::size_t n = kinds.size();
+    std::vector<char> is_listed(n, 0);
+    bool any_listed = false;
+    for (std::size_t i = 0; i < n; ++i) {
+        is_listed[i] = std::binary_search(listed.begin(), listed.end(), kinds[i]) ? 1 : 0;
+        any_listed = any_listed || is_listed[i] != 0;
+    }
+    for (std::size_t f = 0; f < n_frames; ++f) {
+        for (std::size_t k = 0; k < 9; ++k) {
+            if (!std::isfinite(cells[9 * f + k])) {
+                frame_error(f, "the cell must be finite");
+            }
+        }
+    }
+
+    FarAtomsBatch out;
+    out.offsets.reserve(n_frames + 1);
+    out.offsets.push_back(0);
+    for (std::size_t f = 0; f < n_frames; ++f) {
+        const double* x = positions + 3 * n * f;
+        std::vector<char> far(n, 0);
+        for (std::size_t i = 0; i < n; ++i) {
+            const double* r = x + 3 * i;
+            if (!std::isfinite(r[0]) || !std::isfinite(r[1]) || !std::isfinite(r[2])) {
+                far[i] = 1;
+            }
+        }
+        if (!merged.empty() && any_listed) {
+            Mat3 cell{};
+            for (std::size_t k = 0; k < 9; ++k) {
+                cell.m[k] = cells[9 * f + k];
+            }
+            check_periodic_cell(cell, pbc);
+            Doubles3 width{};
+            const Mat3 inv = frame_inverse_of(search_box(cell, pbc), f, width);
+            for (std::size_t i = 0; i < n; ++i) {
+                if (is_listed[i] && !far[i] && fractional_violation(inv, x + 3 * i) >= 0) {
+                    far[i] = 1;
+                }
+            }
+        }
+        for (std::size_t i = 0; i < n; ++i) {
+            if (far[i]) {
+                out.indices.push_back(static_cast<std::int32_t>(i));
+            }
+        }
+        out.offsets.push_back(out.indices.size());
     }
     return out;
 }

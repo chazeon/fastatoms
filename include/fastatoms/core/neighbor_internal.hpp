@@ -8,7 +8,9 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 #include "fastatoms/core/atoms.hpp"
@@ -23,6 +25,44 @@ inline constexpr double kSingularTol = 1e-12;
 /// 1e5 bins per axis times 1e6 cells is 1e11, which vesin's double arithmetic
 /// handles exactly, and the wrap count stays well inside int32.
 inline constexpr double kMaxFractional = 1e6;
+
+/// A number for an error message: "%.3g", so 1e100 prints as 1e+100.
+[[nodiscard]] inline std::string format_number(double value) {
+    char buf[32];
+    std::snprintf(buf, sizeof buf, "%.3g", value);
+    return buf;
+}
+
+/// Upper bound on the pairs one search may produce (per frame for the batch),
+/// in pairs. About 60 bytes per pair, so 5e7 pairs is about 3 GB of output.
+inline constexpr double kMaxPredictedPairs = 5e7;
+
+/// Predicted pairs of a search over N atoms in a volume V, with cutoff c:
+/// N^2 (4/3) pi c^3 / V for a full list, half that for a half list. A density
+/// estimate, not a bound: clustered atoms can exceed it.
+[[nodiscard]] inline double predicted_pairs(std::size_t n, double cutoff, double volume, bool full) {
+    constexpr double kFourThirdsPi = 4.18879020478639098;
+    const double count = static_cast<double>(n);
+    double predicted = count * count * kFourThirdsPi * cutoff * cutoff * cutoff / volume;
+    if (!full) {
+        predicted *= 0.5;
+    }
+    return predicted;
+}
+
+/// The batch's per-atom fractional rule, shared by neighbor_pairs_batch and
+/// far_atoms_batch so they cannot drift. `inv` is the inverse of the frame's
+/// search box and `r` a Cartesian position. Returns the first axis whose
+/// fractional coordinate exceeds kMaxFractional, or -1.
+[[nodiscard]] inline int fractional_violation(const Mat3& inv, const double* r) {
+    for (std::size_t k = 0; k < 3; ++k) {
+        const double f = r[0] * inv(0, k) + r[1] * inv(1, k) + r[2] * inv(2, k);
+        if (!(std::abs(f) <= kMaxFractional)) {
+            return static_cast<int>(k);
+        }
+    }
+    return -1;
+}
 
 
 /// Periodic rows must span the dimensions they claim: one non-zero vector,

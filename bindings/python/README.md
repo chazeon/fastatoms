@@ -66,6 +66,18 @@ internals, `tests/`, private helpers) may change at any time.
   non-finite or far-away coordinates, a cutoff spanning more than 16 cell
   heights along a periodic axis (repeat the cell instead), and a predicted
   output above 5e7 pairs.
+- `fastatoms.far_atoms(atoms, cutoff)`: the sorted indices (int64) of the atoms
+  that `neighbor_list` refuses per atom: a non-finite coordinate, a rounding error
+  at or above 1e-3 of the cutoff, a fractional coordinate beyond 1e6 cells on a
+  periodic axis or 2**28 on a free one, or an atom outside the best window of
+  1e6 cutoffs along a free axis. Removing them lets `neighbor_list` run on the
+  rest; whole-input limits still raise.
+- `fastatoms.far_atoms_batch(kinds, pbc, pairs, cutoffs, positions, cells)`: the
+  per-atom refusals of `neighbor_list_batch`, frame by frame, as a dict with
+  `offsets` (frames + 1) and `indices`. The listed kinds come from `pairs`. Each
+  frame's predicted output is also capped at 5e7 pairs (half the full-list
+  estimate); the total over frames grows with their number, which is the
+  caller's choice.
 - `fastatoms.FormatError` (a `ValueError`) for every malformed or unsupported
   input.
 - Deliberate differences from ASE are listed in `tests/py/test_formats.py`

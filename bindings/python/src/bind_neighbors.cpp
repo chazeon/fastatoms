@@ -6,6 +6,7 @@
 #include <cmath>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "common.hpp"
 
@@ -178,6 +179,92 @@ returned once; see the C++ header for the canonical order.
         "Neighbour pairs as a tuple in the order of `quantities` (ASE semantics).\n\n"
         "Characters: i, j (atom indices), S (cell shifts, (n, 3)), d (distances),\n"
         "D (vectors, (n, 3)). Pairs are sorted by (i, j, S); i and j are int32.");
+
+    // The atoms neighbor_list refuses per atom (fastatoms/core/neighbor_list.hpp):
+    // removing them lets neighbor_list run on the rest.
+    m.def(
+        "far_atoms",
+        [](const Atoms& atoms, double cutoff) {
+            std::vector<std::size_t> far;
+            {
+                py::gil_scoped_release release;
+                far = far_atoms(atoms.positions_data(), atoms.size(), atoms.cell().matrix(),
+                                atoms.pbc(), cutoff);
+            }
+            std::vector<std::int64_t> out(far.begin(), far.end());
+            const auto m_far = static_cast<py::ssize_t>(out.size());
+            return move_to_array(std::move(out), {m_far});
+        },
+        py::arg("atoms"), py::arg("cutoff"),
+        R"doc(
+Indices of the atoms that ``neighbor_list`` refuses per atom, sorted.
+
+An atom is far when it has a non-finite coordinate, a rounding error
+``|x| * 2**-52`` at or above ``1e-3 * cutoff``, a fractional coordinate beyond
+``1e6`` cells on a periodic axis or ``2**28`` on a free one, or it lies outside
+the best window of ``1e6`` cutoffs along a free axis (the window holding the most
+atoms, the smallest start on ties). Removing these atoms and calling
+``neighbor_list`` on the rest does not raise for any of them. Whole-input
+limits still apply: a cutoff over 16 cell heights, predicted output over
+``5e7`` pairs, and a non-finite or singular cell raise ``ValueError`` here too.
+)doc");
+
+    // The per-atom refusals of neighbor_list_batch, frame by frame. Takes the same
+    // arguments: the listed kinds come from the pairs.
+    m.def(
+        "far_atoms_batch",
+        [](const py::array_t<double, py::array::c_style | py::array::forcecast>& kinds,
+           const std::array<bool, 3>& pbc,
+           const py::array_t<double, py::array::c_style | py::array::forcecast>& pairs,
+           const py::array_t<double, py::array::c_style | py::array::forcecast>& cutoffs,
+           const py::array_t<double, py::array::c_style | py::array::forcecast>& positions,
+           const py::array_t<double, py::array::c_style | py::array::forcecast>& cells) {
+            const auto n = static_cast<std::size_t>(kinds.size());
+            const auto np = static_cast<std::size_t>(cutoffs.size());
+            if (static_cast<std::size_t>(pairs.size()) != 2 * np) {
+                throw py::value_error("far_atoms_batch: pairs must have 2 kinds per cutoff");
+            }
+            const std::vector<std::int32_t> kind_of = whole_kinds(kinds, "kinds");
+            const std::vector<std::int32_t> pair_kinds = whole_kinds(pairs, "pair kinds");
+            if (cells.size() % 9 != 0) {
+                throw py::value_error("far_atoms_batch: cells must hold 9 values per frame");
+            }
+            const auto frames = static_cast<std::size_t>(cells.size()) / 9;
+            if (static_cast<std::size_t>(positions.size()) != frames * n * 3) {
+                throw py::value_error("far_atoms_batch: positions must hold frames * N * 3 values");
+            }
+            std::vector<KindPair> kind_pairs(np);
+            for (std::size_t p = 0; p < np; ++p) {
+                kind_pairs[p] = {pair_kinds[2 * p], pair_kinds[2 * p + 1], cutoffs.data()[p]};
+            }
+            FarAtomsBatch batch;
+            {
+                py::gil_scoped_release release;
+                batch = far_atoms_batch(kind_of, pbc, kind_pairs, positions.data(), cells.data(),
+                                        frames);
+            }
+            const auto m_idx = static_cast<py::ssize_t>(batch.indices.size());
+            std::vector<std::size_t> offsets = batch.offsets;
+            const auto n_offsets = static_cast<py::ssize_t>(offsets.size());
+            py::dict out;
+            out["offsets"] = move_to_array(std::move(offsets), {n_offsets});
+            out["indices"] = move_to_array(std::move(batch.indices), {m_idx});
+            return out;
+        },
+        py::arg("kinds"), py::arg("pbc"), py::arg("pairs"), py::arg("cutoffs"),
+        py::arg("positions"), py::arg("cells"),
+        R"doc(
+The atoms ``neighbor_list_batch`` refuses per atom, frame by frame.
+
+Same arguments as ``neighbor_list_batch`` (the listed kinds come from ``pairs``).
+An atom is far in a frame when it has a non-finite coordinate, or it is of a
+listed kind and has a fractional coordinate beyond ``1e6`` cells on some axis.
+Returns a dict with ``offsets`` (frames + 1, unsigned 64-bit: frame f owns
+``indices[offsets[f]:offsets[f + 1]]``) and ``indices`` (int32, sorted within each
+frame). Removing those atoms from a frame leaves that frame without a per-atom
+refusal. Whole-frame limits (singular cell, cutoff over 8 cell widths, predicted
+output over ``5e7`` pairs per frame) are not reported here.
+)doc");
 }
 
 #else

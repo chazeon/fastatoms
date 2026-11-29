@@ -196,6 +196,39 @@ def test_predicted_output_over_cap_raises_value_error_quickly() -> None:
     assert time.perf_counter() - start < 2.0
 
 
+def test_far_atoms_slab_with_one_atom_at_1e100() -> None:
+    # far_atoms names the atom at z = 1e100, and neighbor_list runs on the rest.
+    positions = np.array([[5.0, 5.0, 0.0], [5.0, 5.0, 2.0], [5.0, 5.0, 4.0], [5.0, 5.0, 1e100]])
+    atoms = fastatoms.Atoms(
+        numbers=[11, 11, 11, 11],
+        positions=positions,
+        cell=np.eye(3) * 10.0,
+        pbc=(True, True, False),
+    )
+    far = fastatoms.far_atoms(atoms, 3.0)
+    assert far.tolist() == [3]
+    rest = fastatoms.Atoms(
+        numbers=[11, 11, 11],
+        positions=positions[:3],
+        cell=np.eye(3) * 10.0,
+        pbc=(True, True, False),
+    )
+    i, j = fastatoms.neighbor_list("ij", rest, 3.0)
+    assert len(i) > 0
+
+
+def test_far_atoms_batch_reports_the_per_frame_refusals() -> None:
+    # Kinds 0 and 1 are listed; atom 1 is listed and far in x (2e6 cells), atom 2 has a NaN.
+    kinds = np.array([0, 1, 0, 1], dtype=np.int64)
+    pairs = np.array([[0, 1]], dtype=np.int64)
+    cutoffs = np.array([2.0])
+    positions = np.array([5, 5, 5, 2e7 + 5, 5, 5, np.nan, 5, 5, 6, 6, 6], dtype=float)
+    cells = np.eye(3).ravel() * 10.0
+    out = fastatoms.far_atoms_batch(kinds, (True, True, True), pairs, cutoffs, positions, cells)
+    assert out["offsets"].tolist() == [0, 2]
+    assert out["indices"].tolist() == [1, 2]
+
+
 def test_tuple_order_follows_request() -> None:
     rng = np.random.default_rng(5000)
     cell = random_triclinic_cell(rng)

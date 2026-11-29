@@ -77,6 +77,18 @@ export interface RawModule {
     nFrames: number,
     skin: number,
   ) => RawNeighborBatch;
+  /** Only present when the neighbour feature is compiled in. Sorted indices of the far atoms. */
+  farAtoms?: (atoms: RawAtoms, cutoff: number) => Int32Array;
+  /** Only present when the neighbour feature is compiled in. Per-frame far atoms, typed arrays in and out. */
+  farAtomsBatch?: (
+    kinds: Int32Array,
+    pbc: boolean[],
+    pairKinds: Int32Array,
+    cutoffs: Float64Array,
+    positions: Float64Array,
+    cells: Float64Array,
+    nFrames: number,
+  ) => RawFarAtomsBatch;
   /** Always bound; true only when built with FASTATOMS_WITH_SYMMETRY. */
   hasSymmetry(): boolean;
   /** Only present when the symmetry feature is compiled in. */
@@ -106,6 +118,12 @@ export interface RawNeighborBatch {
   S: Int32Array;
   d: Float64Array;
   rebuilds: number;
+}
+
+/** Per-frame far atoms as embind returns them: see farAtomsBatch in index.ts. */
+export interface RawFarAtomsBatch {
+  offsets: Uint32Array;
+  indices: Int32Array;
 }
 
 /** Raw symmetry dataset as embind returns it (camelCase fields). */

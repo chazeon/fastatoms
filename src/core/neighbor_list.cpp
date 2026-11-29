@@ -25,7 +25,10 @@ namespace {
 using neighbor_detail::Image;
 using neighbor_detail::ase_image;
 using neighbor_detail::check_periodic_cell;
+using neighbor_detail::format_number;
 using neighbor_detail::kMaxFractional;
+using neighbor_detail::kMaxPredictedPairs;
+using neighbor_detail::predicted_pairs;
 using neighbor_detail::ShiftTable;
 
 /// vesin refuses cutoffs at or below this value.
@@ -51,6 +54,38 @@ struct VesinBox {
     /// box (zero for periodic rows).
     std::array<double, 3> extent{};
 };
+
+/// Unit directions of the free axes, one per free axis in increasing axis order.
+/// vesin's box rows and the far-atom window both project onto these, so they
+/// are computed in one place. Depends only on the cell and the periodic axes.
+[[nodiscard]] std::array<Vec3, 3> free_directions(const Mat3& cell,
+                                                  const std::vector<std::size_t>& periodic) {
+    std::array<Vec3, 3> replacement{};
+    if (periodic.empty()) {
+        // No periodicity: any orthogonal frame will do.
+        replacement = {Vec3{1, 0, 0}, Vec3{0, 1, 0}, Vec3{0, 0, 1}};
+    } else if (periodic.size() == 1) {
+        // One periodic row: two free directions orthogonal to it.
+        const Vec3 a = cell.row(periodic[0]).normalized();
+        // Start from the Cartesian axis least aligned with a.
+        std::size_t e = 0;
+        for (std::size_t k = 1; k < 3; ++k) {
+            if (std::abs(a[k]) < std::abs(a[e])) {
+                e = k;
+            }
+        }
+        Vec3 axis{};
+        axis[e] = 1.0;
+        const Vec3 u = cross(a, axis).normalized();
+        const Vec3 v = cross(a, u);
+        replacement = {u, v, Vec3{}};
+    } else {
+        // Two periodic rows: the free one is their normal.
+        const Vec3 normal = cross(cell.row(periodic[0]), cell.row(periodic[1])).normalized();
+        replacement = {normal, normal, normal};
+    }
+    return replacement;
+}
 
 /// The box handed to vesin. Periodic rows are the cell's own vectors.
 ///
@@ -84,30 +119,7 @@ struct VesinBox {
         return {cell, pbc};
     }
 
-    std::array<Vec3, 3> replacement{};
-    if (periodic.empty()) {
-        // No periodicity: any orthogonal frame will do.
-        replacement = {Vec3{1, 0, 0}, Vec3{0, 1, 0}, Vec3{0, 0, 1}};
-    } else if (periodic.size() == 1) {
-        // One periodic row: two free directions orthogonal to it.
-        const Vec3 a = cell.row(periodic[0]).normalized();
-        // Start from the Cartesian axis least aligned with a.
-        std::size_t e = 0;
-        for (std::size_t k = 1; k < 3; ++k) {
-            if (std::abs(a[k]) < std::abs(a[e])) {
-                e = k;
-            }
-        }
-        Vec3 axis{};
-        axis[e] = 1.0;
-        const Vec3 u = cross(a, axis).normalized();
-        const Vec3 v = cross(a, u);
-        replacement = {u, v, Vec3{}};
-    } else {
-        // Two periodic rows: the free one is their normal.
-        const Vec3 normal = cross(cell.row(periodic[0]), cell.row(periodic[1])).normalized();
-        replacement = {normal, normal, normal};
-    }
+    const std::array<Vec3, 3> replacement = free_directions(cell, periodic);
 
     VesinBox result{};
     if (periodic.empty()) {
@@ -185,9 +197,6 @@ constexpr double kMaxExtentInCutoffs = 1e6;
 /// above 8); larger cutoffs should repeat the cell.
 constexpr double kMaxCutoffHeights = 16.0;
 
-/// Upper bound on the pairs a request may produce, in pairs. About 60 bytes per
-/// pair, so 5e7 pairs is about 3 GB of output.
-constexpr double kMaxPredictedPairs = 5e7;
 
 /// Fractional coordinate limit on a free axis, in cells of its origin-based box
 /// (see check_far_input). 2^28 keeps a shift, and the sum of three shifts in
@@ -200,22 +209,48 @@ constexpr double kMaxFreeFractional = 268435456.0;  // 2^28
 /// |x| = 1e6 and a cutoff of 5 the ratio is 4.4e-11, far below 1e-3.
 constexpr double kMaxRoundoffInCutoffs = 1e-3;
 
-[[nodiscard]] std::string format_number(double value) {
-    char buf[32];
-    std::snprintf(buf, sizeof buf, "%.3g", value);
-    return buf;
-}
 
-/// Rejects input that vesin cannot search with bounded memory and defined
-/// integer arithmetic. It only rejects: valid input is not changed. Runs
-/// before any allocation that depends on the input's magnitude.
-void check_far_input(const double* positions, std::size_t n, const Mat3& cell,
-                     const std::array<bool, 3>& pbc, double cutoff, bool full) {
-    for (std::size_t k = 0; k < 3 * n; ++k) {
-        if (!std::isfinite(positions[k])) {
-            throw std::invalid_argument("neighbor_pairs: positions must be finite");
+/// One atom that neighbor_pairs refuses per atom, and why.
+struct FarReason {
+    std::size_t atom;
+    std::string text;
+};
+
+/// Start of the window of the given width that holds the most of `values`
+/// (sorted in place, so the window bounds are the values themselves). Ties go
+/// to the smallest start. A window [s, s + width] holds v when v >= s and
+/// v - s <= width, the same expression as the extent check.
+[[nodiscard]] double best_window_start(std::vector<double>& values, double width) {
+    std::sort(values.begin(), values.end());
+    const std::size_t m = values.size();
+    std::size_t r = 0;  // one past the last value in the window starting at l
+    std::size_t best_count = 0;
+    double best_start = values.front();
+    for (std::size_t l = 0; l < m; ++l) {
+        if (r < l) {
+            r = l;
+        }
+        while (r < m && values[r] - values[l] <= width) {
+            ++r;
+        }
+        if (r - l > best_count) {  // strictly greater: ties keep the smaller start
+            best_count = r - l;
+            best_start = values[l];
         }
     }
+    return best_start;
+}
+
+/// Every atom neighbor_pairs refuses per atom, with its reason, sorted by atom.
+/// Whole-input problems (a non-finite or singular cell) throw instead. The
+/// rules are applied to the atoms kept so far, in rounds, until none is
+/// refused. Removing atoms only shrinks the free-axis extents, and the
+/// periodic fractional coordinates do not depend on them, so this settles
+/// after a few rounds; the free-axis fractional coordinates depend on the
+/// extent and can change, which is why the rounds repeat.
+[[nodiscard]] std::vector<FarReason> find_far_atoms(const double* positions, std::size_t n,
+                                                    const Mat3& cell,
+                                                    const std::array<bool, 3>& pbc, double cutoff) {
     for (std::size_t r = 0; r < 3; ++r) {
         for (std::size_t c = 0; c < 3; ++c) {
             if (!std::isfinite(cell(r, c))) {
@@ -223,38 +258,164 @@ void check_far_input(const double* positions, std::size_t n, const Mat3& cell,
             }
         }
     }
+    check_periodic_cell(cell, pbc);
 
-    double max_abs = 0.0;
-    for (std::size_t k = 0; k < 3 * n; ++k) {
-        max_abs = std::max(max_abs, std::abs(positions[k]));
+    std::vector<FarReason> far;
+    if (n == 0) {
+        return far;
     }
-    if (max_abs * std::numeric_limits<double>::epsilon() >= kMaxRoundoffInCutoffs * cutoff) {
-        throw std::invalid_argument(
-            "neighbor_pairs: coordinates up to " + format_number(max_abs) +
-            " are too large for a cutoff of " + format_number(cutoff) +
-            ": their rounding error |x| * 2^-52 must stay below 1e-3 * cutoff");
+    if (positions == nullptr) {
+        throw std::invalid_argument("neighbor_pairs: positions is a null pointer");
     }
 
-    // The box vesin searches: periodic rows are the cell's own, non-periodic
-    // rows are scaled to the atoms' extent. Fractional coordinates and widths
-    // are taken with respect to this box, the same one the cell list uses.
-    // pbc is the caller's; box.periodic is vesin's, which is all-true for mixed
-    // pbc. The non-periodic rows of a mixed box are periodic only to vesin.
-    const VesinBox box = vesin_box(positions, n, cell, pbc, cutoff);
-    for (std::size_t r = 0; r < 3; ++r) {
-        for (std::size_t c = 0; c < 3; ++c) {
-            if (!std::isfinite(box.box(r, c))) {
-                throw std::invalid_argument(
-                    "neighbor_pairs: the atoms span a distance that is not finite");
-            }
+    std::vector<char> alive(n, 1);
+    const auto mark = [&](std::size_t i, std::string text) {
+        if (alive[i]) {
+            alive[i] = 0;
+            far.push_back({i, std::move(text)});
+        }
+    };
+    const auto coords = [&](std::size_t i) { return positions + 3 * i; };
+
+    // Non-finite coordinates: no arithmetic on them is meaningful.
+    for (std::size_t i = 0; i < n; ++i) {
+        const double* r = coords(i);
+        if (!std::isfinite(r[0]) || !std::isfinite(r[1]) || !std::isfinite(r[2])) {
+            mark(i, "has a non-finite coordinate");
         }
     }
-    const double det = box.box.determinant();
-    if (det == 0.0) {
-        throw std::invalid_argument("neighbor_pairs: the cell is singular");
-    }
-    const Mat3 inv = box.box.inverse();
 
+    // Rounding: |x| * 2^-52 must stay below 1e-3 of the cutoff, per atom.
+    const double roundoff_limit = kMaxRoundoffInCutoffs * cutoff;
+    for (std::size_t i = 0; i < n; ++i) {
+        if (!alive[i]) {
+            continue;
+        }
+        const double* r = coords(i);
+        const double m = std::max({std::abs(r[0]), std::abs(r[1]), std::abs(r[2])});
+        if (m * std::numeric_limits<double>::epsilon() >= roundoff_limit) {
+            mark(i, "has |x| = " + format_number(m) + ", too large for a cutoff of " +
+                        format_number(cutoff) +
+                        ": its rounding error |x| * 2^-52 must stay below 1e-3 * cutoff");
+        }
+    }
+
+    std::vector<std::size_t> periodic;
+    std::vector<std::size_t> free_axes;
+    for (std::size_t k = 0; k < 3; ++k) {
+        (pbc[k] ? periodic : free_axes).push_back(k);
+    }
+    const std::array<Vec3, 3> dirs = free_directions(cell, periodic);
+    const double window = kMaxExtentInCutoffs * cutoff;
+
+    for (;;) {
+        bool changed = false;
+
+        // Free axes, in order: keep the best window of atoms on each.
+        for (std::size_t f = 0; f < free_axes.size(); ++f) {
+            const std::size_t k = free_axes[f];
+            std::vector<std::size_t> idx;
+            std::vector<double> proj;
+            for (std::size_t i = 0; i < n; ++i) {
+                if (!alive[i]) {
+                    continue;
+                }
+                const double* r = coords(i);
+                const double p = dot(dirs[f], Vec3{r[0], r[1], r[2]});
+                if (!std::isfinite(p)) {
+                    mark(i, "has a projection on free axis " + std::to_string(k) +
+                                " that overflows");
+                    changed = true;
+                    continue;
+                }
+                idx.push_back(i);
+                proj.push_back(p);
+            }
+            if (proj.empty()) {
+                continue;
+            }
+            const auto [lo, hi] = std::minmax_element(proj.begin(), proj.end());
+            if (*hi - *lo <= window) {
+                continue;  // every kept atom is within the window already
+            }
+            std::vector<double> sorted = proj;
+            const double start = best_window_start(sorted, window);
+            for (std::size_t j = 0; j < idx.size(); ++j) {
+                if (!(proj[j] >= start && proj[j] - start <= window)) {
+                    mark(idx[j], "lies outside the window of " + format_number(window) +
+                                     " (" + format_number(kMaxExtentInCutoffs) +
+                                     " cutoffs) along free axis " + std::to_string(k) +
+                                     "; the largest group within it is kept");
+                    changed = true;
+                }
+            }
+        }
+        if (changed) {
+            continue;  // the box below must be built from the atoms kept now
+        }
+
+        // The box vesin searches, from the kept atoms: the fractional limits.
+        std::vector<std::size_t> kept;
+        for (std::size_t i = 0; i < n; ++i) {
+            if (alive[i]) {
+                kept.push_back(i);
+            }
+        }
+        if (kept.empty()) {
+            break;
+        }
+        std::vector<double> compact(3 * kept.size());
+        for (std::size_t j = 0; j < kept.size(); ++j) {
+            std::copy(coords(kept[j]), coords(kept[j]) + 3, compact.begin() + 3 * static_cast<std::ptrdiff_t>(j));
+        }
+        const VesinBox box = vesin_box(compact.data(), kept.size(), cell, pbc, cutoff);
+        if (box.box.determinant() == 0.0) {
+            throw std::invalid_argument("neighbor_pairs: the cell is singular");
+        }
+        const Mat3 inv = box.box.inverse();
+        for (std::size_t j = 0; j < kept.size(); ++j) {
+            const double* r = coords(kept[j]);
+            for (std::size_t k = 0; k < 3; ++k) {
+                const double f = r[0] * inv(0, k) + r[1] * inv(1, k) + r[2] * inv(2, k);
+                const double limit = pbc[k] ? kMaxFractional : kMaxFreeFractional;
+                if (!(std::abs(f) <= limit)) {
+                    mark(kept[j], std::string("lies more than ") + format_number(limit) +
+                                      " cells from the origin along " +
+                                      (pbc[k] ? "periodic" : "free") + " axis " +
+                                      std::to_string(k));
+                    changed = true;
+                    break;
+                }
+            }
+        }
+        if (!changed) {
+            break;
+        }
+    }
+
+    std::sort(far.begin(), far.end(),
+              [](const FarReason& a, const FarReason& b) { return a.atom < b.atom; });
+    return far;
+}
+
+/// Rejects input that vesin cannot search with bounded memory and defined
+/// integer arithmetic: the first far atom (see find_far_atoms), then the
+/// whole-input limits (cutoff height, predicted output). Valid input is not
+/// changed. Runs before any allocation that depends on the input's magnitude.
+void check_far_input(const double* positions, std::size_t n, const Mat3& cell,
+                     const std::array<bool, 3>& pbc, double cutoff, bool full) {
+    const std::vector<FarReason> far = find_far_atoms(positions, n, cell, pbc, cutoff);
+    if (!far.empty()) {
+        throw std::invalid_argument("neighbor_pairs: atom " + std::to_string(far.front().atom) +
+                                    " " + far.front().text);
+    }
+    if (n == 0) {
+        return;
+    }
+
+    // Whole-input limits, on the box of all atoms (they are all valid now).
+    const VesinBox box = vesin_box(positions, n, cell, pbc, cutoff);
+    const Mat3 inv = box.box.inverse();
     for (std::size_t k = 0; k < 3; ++k) {
         const double c0 = inv(0, k), c1 = inv(1, k), c2 = inv(2, k);
         const double width = 1.0 / std::sqrt(c0 * c0 + c1 * c1 + c2 * c2);
@@ -267,53 +428,14 @@ void check_far_input(const double* positions, std::size_t n, const Mat3& cell,
         }
     }
 
-    // Fractional coordinates in the box. On a periodic axis the image count is
-    // what matters, so it is limited to kMaxFractional, as in neighbor_batch.
-    // A free axis is not wrapped: its box is origin-based, with length extent
-    // + cutoff, so the bin index is the coordinate over the cutoff, and only
-    // the shift (and sums of up to three shifts) must stay in int32.
-    for (std::size_t i = 0; i < n; ++i) {
-        const double* r = positions + 3 * i;
-        for (std::size_t k = 0; k < 3; ++k) {
-            const double f = r[0] * inv(0, k) + r[1] * inv(1, k) + r[2] * inv(2, k);
-            const double limit = pbc[k] ? kMaxFractional : kMaxFreeFractional;
-            if (!(std::abs(f) <= limit)) {
-                throw std::invalid_argument(
-                    std::string("neighbor_pairs: an atom lies more than ") +
-                    format_number(limit) + " cells from the origin along " +
-                    (pbc[k] ? "a periodic" : "a free") + " axis " + std::to_string(k));
-            }
-        }
-    }
-
-    for (std::size_t k = 0; k < 3; ++k) {
-        if (!pbc[k] && !(box.extent[k] <= kMaxExtentInCutoffs * cutoff)) {
-            throw std::invalid_argument(
-                "neighbor_pairs: the atoms span " + format_number(box.extent[k]) +
-                " along non-periodic axis " + std::to_string(k) + ", more than 1e6 cutoffs (" +
-                format_number(cutoff) + ")");
-        }
-    }
-
-    // Predicted output. N atoms in a volume V give about N^2 * (4/3) pi c^3 / V
-    // pairs in a full list, half that in a half list. V is |det| of the box
-    // vesin searches: the periodic cell, times for each free axis the atoms'
-    // extent plus the cutoff (twice the cutoff in mixed pbc, where vesin's box
-    // is wider). That is a density estimate, not a bound: clustered atoms can
-    // exceed it. Its job is to refuse requests whose output would be huge.
-    constexpr double kFourThirdsPi = 4.18879020478639098;
-    const double count = static_cast<double>(n);
-    double predicted = count * count * kFourThirdsPi * cutoff * cutoff * cutoff /
-                       std::abs(det);
-    if (!full) {
-        predicted *= 0.5;
-    }
+    const double predicted = predicted_pairs(n, cutoff, std::abs(box.box.determinant()), full);
     if (!(predicted <= kMaxPredictedPairs)) {
         throw std::invalid_argument("neighbor_pairs: would give about " +
                                     format_number(predicted) + " pairs; at most " +
                                     format_number(kMaxPredictedPairs) + " are supported");
     }
 }
+
 
 /// The sort key of a pair after its i: (j, S). D and d are functions of
 /// (i, j, S) alone, so they are computed once the order is known.
@@ -457,6 +579,25 @@ struct PairKey {
 
 }  // namespace
 
+
+std::vector<std::size_t> far_atoms(const double* positions, std::size_t n, const Mat3& cell,
+                                   const std::array<bool, 3>& pbc, double cutoff) {
+    if (!std::isfinite(cutoff) || cutoff <= 0.0) {
+        throw std::invalid_argument("neighbor_pairs: cutoff must be finite and positive");
+    }
+    check_periodic_cell(cell, pbc);
+    std::vector<std::size_t> out;
+    if (n == 0) {
+        return out;
+    }
+    if (positions == nullptr) {
+        throw std::invalid_argument("neighbor_pairs: positions is a null pointer");
+    }
+    for (const FarReason& f : find_far_atoms(positions, n, cell, pbc, cutoff)) {
+        out.push_back(f.atom);
+    }
+    return out;
+}
 
 NeighborPairs neighbor_pairs(const double* positions, std::size_t n, const Mat3& cell,
                              const std::array<bool, 3>& pbc, const NeighborOptions& options) {

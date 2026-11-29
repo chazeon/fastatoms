@@ -406,5 +406,6 @@ test("non-finite positions, a huge cutoff and a huge coordinate are JS Errors", 
   const far = Float64Array.from(b.positions);
   far[1] = 1e300;
   assert.throws(() => neighborListBatch({ ...input, positions: far }), /1e6 cells/);
-  assert.throws(() => neighborListBatch({ ...input, pairs: [{ a: 0, b: 1, cutoff: 1e4 }] }), /8 cell widths/);
+  // The per-frame output cap is checked before the search, so it can refuse this frame first.
+  assert.throws(() => neighborListBatch({ ...input, pairs: [{ a: 0, b: 1, cutoff: 1e4 }] }), /8 cell widths|5e\+07/);
 });
