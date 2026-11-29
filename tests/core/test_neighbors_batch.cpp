@@ -9,6 +9,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <map>
 #include <random>
 #include <set>
@@ -363,6 +364,62 @@ FA_TEST(skin_rejects_negative_skin) {
     FA_CHECK_THROWS(neighbor_pairs_batch(kinds, {true, true, true}, {{0, 1, 2.0}}, positions.data(),
                                          cells.data(), 1, -0.5),
                     std::invalid_argument);
+}
+
+FA_TEST(batch_rejects_non_finite_and_huge_input) {
+    const std::vector<std::int32_t> kinds{0, 1};
+    const std::vector<KindPair> pairs{{0, 1, 2.0}};
+    const Pbc pbc{true, true, true};
+    const std::vector<double> cell{4, 0, 0, 0, 4, 0, 0, 0, 4};
+    const std::vector<double> positions{1, 1, 1, 2, 2, 2};
+    const double nan = std::nan("");
+    const double inf = std::numeric_limits<double>::infinity();
+
+    std::vector<double> p = positions;
+    p[2] = nan;
+    FA_CHECK_THROWS(neighbor_pairs_batch(kinds, pbc, pairs, p.data(), cell.data(), 1), std::invalid_argument);
+    p = positions;
+    p[0] = 1e300;  // far beyond 1e6 cells
+    FA_CHECK_THROWS(neighbor_pairs_batch(kinds, pbc, pairs, p.data(), cell.data(), 1), std::invalid_argument);
+    std::vector<double> c = cell;
+    c[4] = inf;
+    FA_CHECK_THROWS(neighbor_pairs_batch(kinds, pbc, pairs, positions.data(), c.data(), 1), std::invalid_argument);
+    c = cell;
+    c[0] = nan;
+    FA_CHECK_THROWS(neighbor_pairs_batch(kinds, pbc, pairs, positions.data(), c.data(), 1), std::invalid_argument);
+    FA_CHECK_THROWS(neighbor_pairs_batch(kinds, pbc, pairs, positions.data(), cell.data(), 1, inf),
+                    std::invalid_argument);
+    // A cutoff far longer than the cell is refused rather than searched.
+    FA_CHECK_THROWS(neighbor_pairs_batch(kinds, pbc, {{0, 1, 1e4}}, positions.data(), cell.data(), 1),
+                    std::invalid_argument);
+    FA_CHECK_THROWS(neighbor_pairs_batch(kinds, pbc, {{0, 1, 1e300}}, positions.data(), cell.data(), 1),
+                    std::invalid_argument);
+}
+
+FA_TEST(batch_wide_wraps_match_reference) {
+    // Atoms about a million cells from the origin: the wrap counts span about
+    // 2e6 on each axis, so the shift table is far too large to build. The
+    // search must still agree with neighbor_pairs.
+    const Mat3 cell_m{5.0, 0.0, 0.0, 0.0, 5.0, 0.0, 0.0, 0.0, 5.0};
+    const Cell cell(cell_m, {true, true, true});
+    const std::vector<std::int32_t> kinds{0, 1, 0, 1, 1};
+    const std::vector<Vec3> frac{{0.2, 0.3, 0.4},
+                                 {-999999.8, 0.3, 0.4},
+                                 {999999.2, 0.35, 0.4},
+                                 {-999999.5, 0.9, 0.1},
+                                 {-999999.6, 0.3, 0.45}};
+    std::vector<double> positions;
+    for (const Vec3& f : frac) {
+        const Vec3 r = cell.cartesian(f);
+        positions.insert(positions.end(), {r.x, r.y, r.z});
+    }
+    const std::vector<KindPair> pairs{{0, 1, 2.0}, {1, 1, 2.5}};
+    std::vector<double> cells(cell_m.m.begin(), cell_m.m.end());
+    const NeighborBatch out = neighbor_pairs_batch(kinds, {true, true, true}, pairs, positions.data(),
+                                                   cells.data(), 1);
+    const std::vector<Entry> expect = reference_frame(kinds, cell, positions, pairs);
+    FA_CHECK(!expect.empty());
+    check_frame(out, 0, expect);
 }
 
 FA_TEST_MAIN()

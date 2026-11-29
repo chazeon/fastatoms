@@ -17,6 +17,13 @@
 /// one entry). Listing a kind pair twice, in either order, merges the two into
 /// one with the larger cutoff. Kind pairs that are not listed are never
 /// searched. The order of the pairs within a frame is unspecified.
+///
+/// Memory: the cell list keeps one bin table per listed kind, about four
+/// bins per atom each, so list only the kinds the pairs need. A cutoff more
+/// than 8 cell widths long is refused (repeat the cell first).
+///
+/// Non-finite positions or cells, and positions more than 1e6 cells from the
+/// origin, are refused.
 
 #include <array>
 #include <cstddef>

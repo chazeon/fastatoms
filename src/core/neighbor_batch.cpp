@@ -6,6 +6,7 @@
 #include <limits>
 #include <map>
 #include <stdexcept>
+#include <string>
 #include <utility>
 
 #include "fastatoms/core/cell.hpp"
@@ -29,6 +30,14 @@ constexpr double kSearchRelTol = 1e-10;
 /// Largest shift table built per frame; more shifts than this (atoms wrapped
 /// far outside the cell) are computed on demand.
 constexpr std::size_t kMaxShiftTable = 4096;
+
+/// Largest |fractional coordinate| accepted, so that every int conversion of a
+/// wrap count or a bin index is in range.
+constexpr double kMaxFractional = 1e6;
+
+/// Largest cutoff, in cell widths, the cell list searches. The search visits
+/// (2 reach + 1)^3 bins per atom, so a larger ratio is refused.
+constexpr double kMaxReach = 8.0;
 
 /// A kind pair in slot form: a <= b are indices into the sorted listed kinds.
 struct SlotPair {
@@ -68,6 +77,7 @@ struct Reference {
 
 /// Per-frame geometry, and the cell list when the frame is searched.
 struct Geometry {
+    std::size_t frame{0};              ///< index of the frame, for error messages
     Mat3 box{};                        ///< basis for fractional coordinates
     std::array<double, 3> width{};     ///< interplanar spacing of the box per axis
     std::vector<Doubles3> raw;         ///< fractional, unwrapped (per atom)
@@ -153,6 +163,11 @@ void split_bin(int u, int nb, int& q, int& s) {
     return false;
 }
 
+/// Error for a frame, in the type neighbor_pairs uses for bad input.
+[[noreturn]] void frame_error(std::size_t frame, const char* what) {
+    throw std::invalid_argument("neighbor_pairs_batch: frame " + std::to_string(frame) + ": " + what);
+}
+
 /// Fractional coordinates of every used atom in the frame's box.
 void set_frame(const Plan& plan, const Mat3& cell, const double* x, Geometry& g) {
     check_periodic_cell(cell, plan.pbc);
@@ -161,6 +176,9 @@ void set_frame(const Plan& plan, const Mat3& cell, const double* x, Geometry& g)
     for (std::size_t k = 0; k < 3; ++k) {
         const double c0 = inv(0, k), c1 = inv(1, k), c2 = inv(2, k);
         g.width[k] = 1.0 / std::sqrt(c0 * c0 + c1 * c1 + c2 * c2);
+        if (!std::isfinite(g.width[k]) || !(g.width[k] > 0.0)) {
+            frame_error(g.frame, "the cell is too small or too large to search");
+        }
     }
     g.raw.resize(plan.n_atoms);
     g.frac.resize(plan.n_atoms);
@@ -169,6 +187,9 @@ void set_frame(const Plan& plan, const Mat3& cell, const double* x, Geometry& g)
         const double* r = x + 3 * static_cast<std::size_t>(i);
         for (std::size_t k = 0; k < 3; ++k) {
             const double f = r[0] * inv(0, k) + r[1] * inv(1, k) + r[2] * inv(2, k);
+            if (!(std::abs(f) <= kMaxFractional)) {
+                frame_error(g.frame, "an atom lies more than 1e6 cells from the origin");
+            }
             g.raw[i][k] = f;
             g.frac[i][k] = f;
             g.wrap[i][k] = 0;
@@ -183,13 +204,23 @@ void set_frame(const Plan& plan, const Mat3& cell, const double* x, Geometry& g)
 
 /// S @ cell for the shifts of the table [lo, lo + width), or for any other S.
 void reset_shifts(Geometry& g, const Mat3& cell, const Ints3& lo, const Ints3& hi) {
+    // The widths are counted in 64 bits, and the product stops growing as soon
+    // as it passes the limit, so it cannot wrap.
     std::size_t total = 1;
+    g.shift_table = true;
     for (std::size_t k = 0; k < 3; ++k) {
+        const std::int64_t w = static_cast<std::int64_t>(hi[k]) - lo[k] + 1;
         g.shift_lo[k] = lo[k];
-        g.shift_width[k] = hi[k] - lo[k] + 1;
-        total *= static_cast<std::size_t>(g.shift_width[k]);
+        g.shift_width[k] = static_cast<int>(std::min<std::int64_t>(w, static_cast<std::int64_t>(kMaxShiftTable) + 1));
+        if (!g.shift_table) {
+            continue;
+        }
+        if (w > static_cast<std::int64_t>(kMaxShiftTable / total)) {
+            g.shift_table = false;
+        } else {
+            total *= static_cast<std::size_t>(w);
+        }
     }
-    g.shift_table = total <= kMaxShiftTable;
     if (!g.shift_table) {
         return;
     }
@@ -263,7 +294,11 @@ void build_cells(const Plan& plan, const Mat3& cell, Geometry& g) {
         if (!plan.pbc[k] && nbk == 1) {
             g.reach[k] = 0;  // one bin holds every atom along this axis
         } else {
-            g.reach[k] = std::max(1, static_cast<int>(std::ceil(c_search / (g.width[k] * h[k]))));
+            const double reach = std::ceil(c_search / (g.width[k] * h[k]));
+            if (!(reach <= kMaxReach)) {
+                frame_error(g.frame, "a cutoff more than 8 cell widths long is not supported (repeat the cell)");
+            }
+            g.reach[k] = std::max(1, static_cast<int>(reach));
         }
     }
 
@@ -523,15 +558,29 @@ NeighborBatch neighbor_pairs_batch(const std::vector<std::int32_t>& kinds, const
     NeighborBatch out;
     out.offsets.reserve(n_frames + 1);
     out.offsets.push_back(0);
+    const std::size_t n = kinds.size();
+    for (std::size_t f = 0; f < n_frames; ++f) {
+        for (std::size_t k = 0; k < 9; ++k) {
+            if (!std::isfinite(cells[9 * f + k])) {
+                frame_error(f, "the cell must be finite");
+            }
+        }
+        for (std::size_t k = 0; k < 3 * n; ++k) {
+            if (!std::isfinite(positions[3 * n * f + k])) {
+                frame_error(f, "the positions must be finite");
+            }
+        }
+    }
+
     Geometry g;
     Reference ref;
-    const std::size_t n = kinds.size();
     for (std::size_t f = 0; f < n_frames; ++f) {
         const double* x = positions + 3 * n * f;
         Mat3 cell{};
         for (std::size_t k = 0; k < 9; ++k) {
             cell.m[k] = cells[9 * f + k];
         }
+        g.frame = f;
         if (!plan.pairs.empty() && !plan.used_atoms.empty()) {
             set_frame(plan, cell, x, g);
             if (plan.skin == 0.0 || !ref.valid || must_rebuild(plan, ref, g)) {
