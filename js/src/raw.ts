@@ -39,6 +39,10 @@ export interface RawAtoms {
 export interface RawModule {
   readAll(text: string, format: string, optionsJSON: string): RawAtoms[];
   read(text: string, format: string, optionsJSON: string): RawAtoms;
+  /** `readAll` over UTF-8 bytes, copied once into the heap; no string is made. */
+  readAllBytes(bytes: Uint8Array, format: string, optionsJSON: string): RawAtoms[];
+  /** `read` over UTF-8 bytes, copied once into the heap; no string is made. */
+  readBytes(bytes: Uint8Array, format: string, optionsJSON: string): RawAtoms;
   write(atoms: RawAtoms, format: string, optionsJSON: string): string;
   guessFormat(filename: string, head: string): string;
   availableFormats(): string[];

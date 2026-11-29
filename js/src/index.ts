@@ -205,14 +205,16 @@ export interface ReadAllOptions {
 /**
  * The frame at `index` (default -1, the last frame, as in ASE). The format is
  * taken from `format`, else guessed from `filename`, else from the text.
- * Same as `io.read` for text input.
+ * Same as `io.read` for text input. `text` may also be UTF-8 bytes (a
+ * Uint8Array or ArrayBuffer): they are copied once into the wasm heap and
+ * parsed there, with no JS string made; a leading BOM is skipped.
  */
-export function read(text: string, options: ReadOptions = {}): Atoms {
+export function read(text: io.TextInput, options: ReadOptions = {}): Atoms {
   return io.read(text, options) as Atoms;
 }
 
-/** Every frame in `text`, in file order. Same format rules as `read`. */
-export function readAll(text: string, options: ReadAllOptions = {}): Atoms[] {
+/** Every frame in `text` (a string or UTF-8 bytes), in file order. Same rules as `read`. */
+export function readAll(text: io.TextInput, options: ReadAllOptions = {}): Atoms[] {
   return io.read(text, { ...options, index: ":" }) as Atoms[];
 }
 

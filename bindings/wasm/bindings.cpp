@@ -691,19 +691,47 @@ double volume_js(const fa::Atoms& a) { return a.volume(); }
 // Module functions
 // ---------------------------------------------------------------------------
 
+val frames_to_js(std::vector<fa::Atoms> frames) {
+    val out = val::array();
+    for (auto& frame : frames) {
+        out.call<void>("push", val(std::move(frame)));
+    }
+    return out;
+}
+
 val read_all_js(const std::string& text, const std::string& format, const std::string& options) {
-    return guarded([&] {
-        auto frames = fa::io::read_all(text, format, parse_options(options));
-        val out = val::array();
-        for (auto& frame : frames) {
-            out.call<void>("push", val(std::move(frame)));
-        }
-        return out;
-    });
+    return guarded([&] { return frames_to_js(fa::io::read_all(text, format, parse_options(options))); });
 }
 
 fa::Atoms read_js(const std::string& text, const std::string& format, const std::string& options) {
     return guarded([&] { return fa::io::read(text, format, parse_options(options)); });
+}
+
+/// The bytes of a Uint8Array, copied once into a heap buffer this side owns
+/// (freed on return, also on error). No UTF-16 string is made on either side.
+std::string bytes_in(const val& bytes) {
+    const std::size_t n = js_length(bytes);
+    std::string buffer(n, '\0');
+    if (n > 0) {
+        // The view is taken after the allocation, so a memory growth cannot detach it.
+        val dest = val(typed_memory_view(n, reinterpret_cast<unsigned char*>(buffer.data())));
+        dest.call<void>("set", bytes);
+    }
+    return buffer;
+}
+
+val read_all_bytes_js(const val& bytes, const std::string& format, const std::string& options) {
+    return guarded([&] {
+        const std::string text = bytes_in(bytes);
+        return frames_to_js(fa::io::read_all(text, format, parse_options(options)));
+    });
+}
+
+fa::Atoms read_bytes_js(const val& bytes, const std::string& format, const std::string& options) {
+    return guarded([&] {
+        const std::string text = bytes_in(bytes);
+        return fa::io::read(text, format, parse_options(options));
+    });
 }
 
 std::string write_js(const fa::Atoms& atoms, const std::string& format, const std::string& options) {
@@ -951,6 +979,8 @@ EMSCRIPTEN_BINDINGS(fastatoms) {
 
     function("readAll", &read_all_js);
     function("read", &read_js);
+    function("readAllBytes", &read_all_bytes_js);
+    function("readBytes", &read_bytes_js);
     function("write", &write_js);
     function("guessFormat", &guess_format_js);
     function("availableFormats", &available_formats_js);

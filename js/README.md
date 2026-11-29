@@ -58,7 +58,9 @@ io.write(frames, { format: "cif" });                // list: xyz, extxyz, cif
 
 - Input: a string, an `ArrayBuffer` or `Uint8Array` (UTF-8, BOM stripped), or a
   `Blob`/`File`. A Blob or File makes the call async and returns a Promise.
-  A File supplies its name for the format guess.
+  A File supplies its name for the format guess. Bytes are not decoded: they
+  are copied once into the wasm heap and parsed there, so prefer them over a
+  `TextDecoder` string for large inputs (the same holds for `read`/`readAll`).
 - `index`: `undefined` or `null` is the last frame; an integer (or integer
   string) is one frame, negatives count from the end; a slice string (`":"`,
   `"::2"`, `"-3:"`, `"1:5"`) gives `Atoms[]`. The return type follows `index`.

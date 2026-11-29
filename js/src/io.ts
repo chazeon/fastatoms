@@ -8,8 +8,9 @@
  *   const file = await io.read(new File([bytes], "POSCAR.gz")); // Promise<Atoms>
  *   const out = io.write(atoms, { filename: "CONTCAR" });       // string
  *
- * Input types for `read`: a string, an ArrayBuffer or Uint8Array (decoded as
- * UTF-8, BOM stripped), or a Blob/File. A Blob is read asynchronously, so for
+ * Input types for `read`: a string, an ArrayBuffer or Uint8Array (UTF-8, BOM
+ * stripped; the bytes go to the core as they are, with no JS string made), or
+ * a Blob/File. A Blob is read asynchronously, so for
  * a Blob or File `read` returns a Promise; every other input gives the result
  * at once. Gzipped bytes (magic 1f 8b) are inflated with DecompressionStream,
  * which needs the async path, so they are an error for the synchronous inputs.
@@ -90,9 +91,18 @@ function stripBom(text: string): string {
   return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
 }
 
-/** UTF-8 decode. TextDecoder drops a leading BOM by default. */
-function decodeUtf8(bytes: Uint8Array): string {
-  return new TextDecoder("utf-8").decode(bytes);
+/** The bytes after a leading UTF-8 BOM (a view, no copy). */
+function stripBomBytes(bytes: Uint8Array): Uint8Array {
+  return bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf ? bytes.subarray(3) : bytes;
+}
+
+/**
+ * The first `chars` UTF-16 units of UTF-8 bytes, for the format guess. A
+ * character is at most 4 bytes and 2 units, so 4 * chars bytes always decode to
+ * at least `chars` complete units: the head equals that of the decoded text.
+ */
+function decodeHead(bytes: Uint8Array, chars: number): string {
+  return new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes.subarray(0, 4 * chars)).slice(0, chars);
 }
 
 function toBytes(input: ArrayBuffer | Uint8Array): Uint8Array {
@@ -137,11 +147,17 @@ function guessOrFail(filename: string | undefined, head: string, label: string):
 /** Head of the text the format guess sees: enough for every content signature. */
 const GUESS_HEAD_CHARS = 4096;
 
-function resolveFormat(format: string | undefined, filename: string | undefined, text: string, label: string): string {
+function resolveFormat(
+  format: string | undefined,
+  filename: string | undefined,
+  text: string | Uint8Array,
+  label: string,
+): string {
   if (format !== undefined && format !== "") {
     return format;
   }
-  return guessOrFail(filename, text.slice(0, GUESS_HEAD_CHARS), label);
+  const head = typeof text === "string" ? text.slice(0, GUESS_HEAD_CHARS) : decodeHead(text, GUESS_HEAD_CHARS);
+  return guessOrFail(filename, head, label);
 }
 
 // ---------------------------------------------------------------------------
@@ -217,7 +233,8 @@ function parseIndex(index: number | string | null | undefined): number | "slice"
 // Reading
 // ---------------------------------------------------------------------------
 
-function readText(text: string, filename: string | undefined, options: IOOptions): Atoms | Atoms[] {
+/** Read a JS string, or UTF-8 bytes (BOM already stripped) without decoding them. */
+function readText(text: string | Uint8Array, filename: string | undefined, options: IOOptions): Atoms | Atoms[] {
   const formatOptions: Record<string, unknown> = { ...options };
   delete formatOptions.format;
   delete formatOptions.filename;
@@ -229,12 +246,20 @@ function readText(text: string, filename: string | undefined, options: IOOptions
   const json = (extra: Record<string, unknown>): string => JSON.stringify({ ...formatOptions, ...extra });
 
   if (frameIndex !== "slice") {
-    return new Atoms(native(() => mod.read(text, resolved, json({ index: frameIndex })), discardRaw));
+    const opts = json({ index: frameIndex });
+    const raw = native(
+      () => (typeof text === "string" ? mod.read(text, resolved, opts) : mod.readBytes(text, resolved, opts)),
+      discardRaw,
+    );
+    return new Atoms(raw);
   }
 
   // Validate the whole slice first, so a malformed one builds no frames.
   const { start, stop, step } = parseSlice(options.index as string);
-  const raws = native(() => mod.readAll(text, resolved, json({})));
+  const opts = json({});
+  const raws = native(() =>
+    typeof text === "string" ? mod.readAll(text, resolved, opts) : mod.readAllBytes(text, resolved, opts),
+  );
   const frames = raws.map((raw) => new Atoms(raw));
   const order = sliceIndices(frames.length, start, stop, step);
   const keep = new Set(order);
@@ -256,7 +281,7 @@ async function readBlob(blob: Blob, options: IOOptions): Promise<Atoms | Atoms[]
   if (isGzip(bytes)) {
     bytes = await gunzip(bytes);
   }
-  return readText(decodeUtf8(bytes), filename, options);
+  return readText(stripBomBytes(bytes), filename, options);
 }
 
 /**
@@ -284,7 +309,7 @@ export function read(input: IOInput, options: IOOptions = {}): Atoms | Atoms[] |
   if (isGzip(bytes)) {
     throw new Error("gzip data needs the async path: pass a Blob or File to io.read");
   }
-  return readText(decodeUtf8(bytes), options.filename, options);
+  return readText(stripBomBytes(bytes), options.filename, options);
 }
 
 // ---------------------------------------------------------------------------
