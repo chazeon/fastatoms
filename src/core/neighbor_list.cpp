@@ -3,10 +3,12 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <limits>
+#include <numeric>
 #include <stdexcept>
 #include <string>
 #include <tuple>
@@ -19,8 +21,9 @@ namespace fastatoms {
 namespace {
 
 using neighbor_detail::Image;
-using neighbor_detail::ase_displacement;
+using neighbor_detail::ase_image;
 using neighbor_detail::check_periodic_cell;
+using neighbor_detail::ShiftTable;
 
 /// vesin refuses cutoffs at or below this value.
 constexpr double kMinCutoff = 1e-6;
@@ -107,59 +110,143 @@ struct VesinList {
            max_abs * 4.0 * std::numeric_limits<double>::epsilon();
 }
 
-/// One pair of the output, before it is written into the struct-of-arrays.
-struct Candidate {
-    std::int32_t i;
+/// The sort key of a pair after its i: (j, S). D and d are functions of
+/// (i, j, S) alone, so they are computed once the order is known.
+struct PairKey {
     std::int32_t j;
     std::array<std::int32_t, 3> S;
-    Image image;
-};
 
-[[nodiscard]] bool key_less(const Candidate& a, const Candidate& b) {
-    return std::tie(a.i, a.j, a.S[0], a.S[1], a.S[2]) < std::tie(b.i, b.j, b.S[0], b.S[1], b.S[2]);
-}
+    friend bool operator<(const PairKey& a, const PairKey& b) {
+        return std::tie(a.j, a.S[0], a.S[1], a.S[2]) < std::tie(b.j, b.S[0], b.S[1], b.S[2]);
+    }
+};
 
 /// Final step for vesin's raw list: recompute D and d for each pair the way
 /// ASE does, keep the pairs with d < cutoff (ASE's comparison), and sort by
-/// (i, j, S) if requested.
-[[nodiscard]] NeighborPairs finalize_pairs(const double* positions, const Mat3& cell,
-                                           const std::array<bool, 3>& pbc, double cutoff,
-                                           bool sorted, const VesinNeighborList& list) {
-    std::vector<Candidate> cand;
-    cand.reserve(list.length);
-    for (std::size_t k = 0; k < list.length; ++k) {
-        Candidate c{};
-        c.i = static_cast<std::int32_t>(list.pairs[k][0]);
-        c.j = static_cast<std::int32_t>(list.pairs[k][1]);
-        for (std::size_t a = 0; a < 3; ++a) {
-            c.S[a] = pbc[a] ? static_cast<std::int32_t>(list.shifts[k][a]) : 0;
-        }
-        c.image = ase_displacement(positions, cell, c.i, c.j, c.S);
-        if (c.image.d < cutoff) {
-            cand.push_back(c);
-        }
-    }
-    if (sorted) {
-        std::sort(cand.begin(), cand.end(), key_less);
-    }
-
+/// (i, j, S) if requested. The sort buckets the pairs by i and sorts each
+/// bucket by (j, S); as (i, j, S) fixes D and d, filtering after the sort
+/// keeps the same pairs in the same order as filtering before it.
+[[nodiscard]] NeighborPairs finalize_pairs(const double* positions, std::size_t n,
+                                           const Mat3& cell, const std::array<bool, 3>& pbc,
+                                           double cutoff, bool sorted,
+                                           const VesinNeighborList& list) {
+    const std::size_t m = list.length;
     NeighborPairs out;
-    const std::size_t m = cand.size();
+    if (m == 0) {
+        return out;
+    }
+    const auto key_of = [&](std::size_t k) {
+        PairKey key{static_cast<std::int32_t>(list.pairs[k][1]), {0, 0, 0}};
+        for (std::size_t a = 0; a < 3; ++a) {
+            key.S[a] = pbc[a] ? static_cast<std::int32_t>(list.shifts[k][a]) : 0;
+        }
+        return key;
+    };
+
+    // S @ cell for every S in the range of the candidates.
+    std::array<int, 3> lo{};
+    std::array<int, 3> hi{};
+    lo.fill(std::numeric_limits<int>::max());
+    hi.fill(std::numeric_limits<int>::min());
+    for (std::size_t k = 0; k < m; ++k) {
+        const PairKey key = key_of(k);
+        for (std::size_t a = 0; a < 3; ++a) {
+            lo[a] = std::min(lo[a], static_cast<int>(key.S[a]));
+            hi[a] = std::max(hi[a], static_cast<int>(key.S[a]));
+        }
+    }
+    ShiftTable shifts;
+    shifts.reset(cell, lo, hi);
+
     out.i.resize(m);
     out.j.resize(m);
     out.S.resize(3 * m);
     out.d.resize(m);
     out.D.resize(3 * m);
-    for (std::size_t q = 0; q < m; ++q) {
-        const Candidate& c = cand[q];
-        out.i[q] = c.i;
-        out.j[q] = c.j;
-        for (std::size_t a = 0; a < 3; ++a) {
-            out.S[3 * q + a] = c.S[a];
-            out.D[3 * q + a] = c.image.D[a];
+    std::size_t kept = 0;
+    const auto emit = [&](std::int32_t i, const PairKey& key) {
+        const Image image = ase_image(positions, i, key.j, shifts(cell, key.S));
+        if (!(image.d < cutoff)) {
+            return;
         }
-        out.d[q] = c.image.d;
+        out.i[kept] = i;
+        out.j[kept] = key.j;
+        for (std::size_t a = 0; a < 3; ++a) {
+            out.S[3 * kept + a] = key.S[a];
+            out.D[3 * kept + a] = image.D[a];
+        }
+        out.d[kept] = image.d;
+        ++kept;
+    };
+
+    if (sorted) {
+        // Counting sort by i, then each bucket by (j, S).
+        std::vector<std::size_t> start(n + 1, 0);
+        for (std::size_t k = 0; k < m; ++k) {
+            ++start[static_cast<std::size_t>(list.pairs[k][0]) + 1];
+        }
+        std::partial_sum(start.begin(), start.end(), start.begin());
+        const auto sort_and_emit = [&](const auto& encode, const auto& decode) {
+            std::vector<decltype(encode(std::size_t{0}))> keys(m);
+            std::vector<std::size_t> cursor(start.begin(), start.end() - 1);
+            for (std::size_t k = 0; k < m; ++k) {
+                keys[cursor[static_cast<std::size_t>(list.pairs[k][0])]++] = encode(k);
+            }
+            for (std::size_t i = 0; i < n; ++i) {
+                const auto begin = keys.begin() + static_cast<std::ptrdiff_t>(start[i]);
+                const auto end = keys.begin() + static_cast<std::ptrdiff_t>(start[i + 1]);
+                std::sort(begin, end);
+                for (auto it = begin; it != end; ++it) {
+                    emit(static_cast<std::int32_t>(i), decode(*it));
+                }
+            }
+        };
+
+        // (j, S - lo) packed into one integer, field by field, has the order
+        // of (j, S) and sorts several times faster; it fits unless the
+        // shifts span a huge range.
+        std::array<int, 3> width{};
+        int total = std::bit_width(static_cast<std::uint64_t>(n));
+        for (std::size_t a = 0; a < 3; ++a) {
+            const std::int64_t span = static_cast<std::int64_t>(hi[a]) - lo[a];
+            width[a] = std::bit_width(static_cast<std::uint64_t>(span));
+            total += width[a];
+        }
+        if (total <= 64) {
+            const auto encode = [&](std::size_t k) {
+                const PairKey key = key_of(k);
+                auto packed = static_cast<std::uint64_t>(key.j);
+                for (std::size_t a = 0; a < 3; ++a) {
+                    const std::int64_t field = static_cast<std::int64_t>(key.S[a]) - lo[a];
+                    packed = (packed << width[a]) | static_cast<std::uint64_t>(field);
+                }
+                return packed;
+            };
+            const auto decode = [&](std::uint64_t packed) {
+                PairKey key{};
+                for (std::size_t a = 3; a-- > 0;) {
+                    const std::uint64_t field = packed & ((std::uint64_t{1} << width[a]) - 1);
+                    key.S[a] = static_cast<std::int32_t>(static_cast<std::int64_t>(field) + lo[a]);
+                    packed >>= width[a];
+                }
+                key.j = static_cast<std::int32_t>(packed);
+                return key;
+            };
+            sort_and_emit(encode, decode);
+        } else {
+            sort_and_emit(key_of, [](const PairKey& key) { return key; });
+        }
+    } else {
+        for (std::size_t k = 0; k < m; ++k) {
+            emit(static_cast<std::int32_t>(list.pairs[k][0]), key_of(k));
+        }
     }
+
+    out.i.resize(kept);
+    out.j.resize(kept);
+    out.S.resize(3 * kept);
+    out.d.resize(kept);
+    out.D.resize(3 * kept);
     return out;
 }
 
@@ -239,7 +326,7 @@ NeighborPairs neighbor_pairs(const double* positions, std::size_t n, const Mat3&
         throw std::runtime_error(std::string("neighbor_pairs: vesin failed: ") +
                                  (error != nullptr ? error : "unknown error"));
     }
-    return finalize_pairs(positions, cell, pbc, options.cutoff, options.sorted, result.list);
+    return finalize_pairs(positions, n, cell, pbc, options.cutoff, options.sorted, result.list);
 }
 
 NeighborPairs neighbor_pairs(const Atoms& atoms, const NeighborOptions& options) {

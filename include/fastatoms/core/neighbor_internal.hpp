@@ -78,6 +78,73 @@ struct Image {
     return shift;
 }
 
+/// Largest shift table a search builds; a wider range of shifts (atoms far
+/// outside the cell) is computed on demand.
+inline constexpr std::size_t kMaxShiftTable = 4096;
+
+/// ase_shift for every S in a box [lo, hi], computed once per search. WASM has
+/// no hardware FMA, so std::fma is a software routine there, and a search sees
+/// only a few distinct S; looking them up gives the same bits as ase_shift.
+class ShiftTable {
+public:
+    /// Fills the table for [lo, hi], or leaves it off when the box has more
+    /// than kMaxShiftTable entries (or is empty, hi < lo).
+    void reset(const Mat3& cell, const std::array<int, 3>& lo, const std::array<int, 3>& hi) {
+        // The widths are counted in 64 bits, and the product stops growing as
+        // soon as it passes the limit, so it cannot wrap.
+        std::size_t total = 1;
+        on_ = true;
+        for (std::size_t k = 0; k < 3; ++k) {
+            const std::int64_t w = static_cast<std::int64_t>(hi[k]) - lo[k] + 1;
+            if (w < 1 || w > static_cast<std::int64_t>(kMaxShiftTable / total)) {
+                on_ = false;
+                break;
+            }
+            lo_[k] = lo[k];
+            width_[k] = w;
+            total *= static_cast<std::size_t>(w);
+        }
+        if (!on_) {
+            return;
+        }
+        shifts_.resize(total);
+        for (std::size_t idx = 0; idx < total; ++idx) {
+            std::size_t rest = idx;
+            std::array<std::int32_t, 3> S{};
+            for (std::size_t k = 3; k-- > 0;) {
+                const auto w = static_cast<std::size_t>(width_[k]);
+                S[k] = static_cast<std::int32_t>(static_cast<std::int64_t>(rest % w) + lo_[k]);
+                rest /= w;
+            }
+            shifts_[idx] = ase_shift(cell, S);
+        }
+    }
+
+    /// ase_shift(cell, S), from the table when S is inside it.
+    [[nodiscard]] std::array<double, 3> operator()(const Mat3& cell,
+                                                   const std::array<std::int32_t, 3>& S) const {
+        if (on_) {
+            std::size_t idx = 0;
+            bool inside = true;
+            for (std::size_t k = 0; k < 3; ++k) {
+                const std::int64_t off = static_cast<std::int64_t>(S[k]) - lo_[k];
+                inside = inside && off >= 0 && off < width_[k];
+                idx = idx * static_cast<std::size_t>(width_[k]) + static_cast<std::size_t>(off);
+            }
+            if (inside) {
+                return shifts_[idx];
+            }
+        }
+        return ase_shift(cell, S);
+    }
+
+private:
+    bool on_{false};
+    std::array<std::int64_t, 3> lo_{};     ///< smallest S component of the table
+    std::array<std::int64_t, 3> width_{};  ///< table extent per axis
+    std::vector<std::array<double, 3>> shifts_;
+};
+
 /// D = r_j - r_i + shift, and d = |D| with the same operation order as ASE.
 [[nodiscard]] inline Image ase_image(const double* positions, std::int32_t i, std::int32_t j,
                                      const std::array<double, 3>& shift) {

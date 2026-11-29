@@ -16,8 +16,8 @@ namespace fastatoms {
 namespace {
 
 using neighbor_detail::ase_image;
-using neighbor_detail::ase_shift;
 using neighbor_detail::check_periodic_cell;
+using neighbor_detail::ShiftTable;
 using Pbc = std::array<bool, 3>;
 using Ints3 = std::array<int, 3>;
 using Doubles3 = std::array<double, 3>;
@@ -26,10 +26,6 @@ using Shift = std::array<std::int32_t, 3>;
 /// Relative slack on the search cutoff, so that a pair at d just below the
 /// cutoff is never lost to rounding in the bin geometry.
 constexpr double kSearchRelTol = 1e-10;
-
-/// Largest shift table built per frame; more shifts than this (atoms wrapped
-/// far outside the cell) are computed on demand.
-constexpr std::size_t kMaxShiftTable = 4096;
 
 /// Largest per-kind bin table (entries). It has one run per (kind, bin), and
 /// size_t is 32 bits in wasm, so the size is checked in 64 bits against this.
@@ -96,10 +92,7 @@ struct Geometry {
     std::array<int, 3> reach{};        ///< bins searched on each side
     std::vector<std::size_t> start;    ///< CSR over (slot, bin)
     std::vector<int> cell_atoms;
-    Ints3 shift_lo{};                  ///< smallest S component of the shift table
-    Ints3 shift_width{};               ///< table extent per axis
-    bool shift_table{false};
-    std::vector<Doubles3> shifts;      ///< S @ cell for every S of the table
+    ShiftTable shifts;                 ///< S @ cell for the shifts the frame can take
 };
 
 /// The periodic rows are the cell's own; each free axis gets a unit vector
@@ -209,59 +202,6 @@ void set_frame(const Plan& plan, const Mat3& cell, const double* x, Geometry& g)
     }
 }
 
-/// S @ cell for the shifts of the table [lo, lo + width), or for any other S.
-void reset_shifts(Geometry& g, const Mat3& cell, const Ints3& lo, const Ints3& hi) {
-    // The widths are counted in 64 bits, and the product stops growing as soon
-    // as it passes the limit, so it cannot wrap.
-    std::size_t total = 1;
-    g.shift_table = true;
-    for (std::size_t k = 0; k < 3; ++k) {
-        const std::int64_t w = static_cast<std::int64_t>(hi[k]) - lo[k] + 1;
-        g.shift_lo[k] = lo[k];
-        g.shift_width[k] = static_cast<int>(std::min<std::int64_t>(w, static_cast<std::int64_t>(kMaxShiftTable) + 1));
-        if (!g.shift_table) {
-            continue;
-        }
-        if (w > static_cast<std::int64_t>(kMaxShiftTable / total)) {
-            g.shift_table = false;
-        } else {
-            total *= static_cast<std::size_t>(w);
-        }
-    }
-    if (!g.shift_table) {
-        return;
-    }
-    g.shifts.resize(total);
-    for (std::size_t idx = 0; idx < total; ++idx) {
-        std::size_t rest = idx;
-        Shift S{};
-        for (std::size_t k = 3; k-- > 0;) {
-            const auto w = static_cast<std::size_t>(g.shift_width[k]);
-            S[k] = static_cast<std::int32_t>(rest % w) + g.shift_lo[k];
-            rest /= w;
-        }
-        const auto shift = ase_shift(cell, S);
-        g.shifts[idx] = {shift[0], shift[1], shift[2]};
-    }
-}
-
-[[nodiscard]] Doubles3 shift_of(const Geometry& g, const Mat3& cell, const Shift& S) {
-    if (g.shift_table) {
-        std::size_t idx = 0;
-        bool inside = true;
-        for (std::size_t k = 0; k < 3; ++k) {
-            const int off = S[k] - g.shift_lo[k];
-            inside = inside && off >= 0 && off < g.shift_width[k];
-            idx = idx * static_cast<std::size_t>(g.shift_width[k]) + static_cast<std::size_t>(off);
-        }
-        if (inside) {
-            return g.shifts[idx];
-        }
-    }
-    const auto shift = ase_shift(cell, S);
-    return {shift[0], shift[1], shift[2]};
-}
-
 /// Linear index of a bin.
 [[nodiscard]] std::size_t bin_index(const Geometry& g, const Ints3& b) {
     return (static_cast<std::size_t>(b[0]) * g.nb[1] + b[1]) * g.nb[2] + b[2];
@@ -354,7 +294,7 @@ void build_cells(const Plan& plan, const Mat3& cell, Geometry& g) {
         lo[k] = -(margin + spread);
         hi[k] = margin + spread;
     }
-    reset_shifts(g, cell, lo, hi);
+    g.shifts.reset(cell, lo, hi);
 }
 
 /// Searches the cell list for the pairs of the listed kind pairs. A pair with
@@ -408,8 +348,8 @@ void cell_search(const Plan& plan, const Mat3& cell, const double* x, const Geom
                             if (pair.a == pair.b && j == i && !lex_positive(S)) {
                                 continue;
                             }
-                            const Doubles3 shift = shift_of(g, cell, S);
-                            const auto image = ase_image(x, i, j, {shift[0], shift[1], shift[2]});
+                            const auto shift = g.shifts(cell, S);
+                            const auto image = ase_image(x, i, j, shift);
                             if (store != nullptr && image.d < keep_below) {
                                 store->push_back({i, j, static_cast<std::int32_t>(p), S});
                             }
@@ -506,12 +446,12 @@ void measure(const Plan& plan, const Mat3& cell, const double* x, Geometry& g,
             hi[k] = std::max(hi[k], static_cast<int>(S[k]));
         }
     }
-    reset_shifts(g, cell, lo, hi);
+    g.shifts.reset(cell, lo, hi);
 
     for (const Candidate& c : candidates) {
         const Shift S = frame_shift(c);
-        const Doubles3 shift = shift_of(g, cell, S);
-        const auto image = ase_image(x, c.i, c.j, {shift[0], shift[1], shift[2]});
+        const auto shift = g.shifts(cell, S);
+        const auto image = ase_image(x, c.i, c.j, shift);
         if (image.d < plan.pairs[static_cast<std::size_t>(c.pair)].cutoff) {
             out.i.push_back(c.i);
             out.j.push_back(c.j);

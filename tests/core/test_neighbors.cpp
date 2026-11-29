@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -20,6 +21,7 @@
 #include <vector>
 
 #include "fastatoms/core/atoms.hpp"
+#include "fastatoms/core/neighbor_internal.hpp"
 #include "fastatoms/core/neighbor_list.hpp"
 #include "testing.hpp"
 
@@ -103,8 +105,10 @@ double image_length(const Vec3& D) {
 /// normal of the face spanned by the other two vectors is S_k * h_k + delta_k,
 /// so |S_k| is bounded by (cutoff + |delta_k|) / h_k with h_k the face height.
 /// The window is centred on that bound and widened by one image for safety.
+/// With `internal` set, D and d come from neighbor_detail::ase_displacement,
+/// the per-pair form of the library's own recompute.
 std::vector<Pair> brute_force(const std::vector<double>& pos, const Mat3& cell, const Pbc& pbc,
-                              double cutoff) {
+                              double cutoff, bool internal = false) {
     const std::size_t n = pos.size() / 3;
 
     // Face normals and the signed projections of the lattice vectors on them.
@@ -154,8 +158,15 @@ std::vector<Pair> brute_force(const std::vector<double>& pos, const Mat3& cell, 
                         const std::array<std::int32_t, 3> S32{{static_cast<std::int32_t>(s[0]),
                                                                static_cast<std::int32_t>(s[1]),
                                                                static_cast<std::int32_t>(s[2])}};
-                        const Vec3 D = image_vector(pos, cell, i, j, S32);
-                        const double d = image_length(D);
+                        Vec3 D = image_vector(pos, cell, i, j, S32);
+                        double d = image_length(D);
+                        if (internal) {
+                            const auto image = fastatoms::neighbor_detail::ase_displacement(
+                                pos.data(), cell, static_cast<std::int32_t>(i),
+                                static_cast<std::int32_t>(j), S32);
+                            D = Vec3{image.D[0], image.D[1], image.D[2]};
+                            d = image.d;
+                        }
                         if (d < cutoff) {
                             Pair p;
                             p.i = static_cast<std::int32_t>(i);
@@ -697,6 +708,101 @@ FA_TEST(large_offset_coordinates_match_brute_force) {
         ++tested;
     }
     FA_CHECK(tested >= 20);
+}
+
+/// True when every field of the two lists, in their order, has the same bits.
+bool identical(const std::vector<Pair>& got, const std::vector<Pair>& want, const char* what) {
+    const auto bits = [](double x) { return std::bit_cast<std::uint64_t>(x); };
+    if (got.size() != want.size()) {
+        std::printf("    %s: got %zu pairs, expected %zu\n", what, got.size(), want.size());
+        return false;
+    }
+    for (std::size_t k = 0; k < got.size(); ++k) {
+        const Pair& a = got[k];
+        const Pair& b = want[k];
+        if (a.key() != b.key() || bits(a.d) != bits(b.d) || bits(a.D.x) != bits(b.D.x) ||
+            bits(a.D.y) != bits(b.D.y) || bits(a.D.z) != bits(b.D.z)) {
+            std::printf("    %s: pair %zu (%d,%d,%d,%d,%d) differs\n", what, k, a.i, a.j, a.S[0],
+                        a.S[1], a.S[2]);
+            return false;
+        }
+    }
+    return true;
+}
+
+/// The library against the per-candidate ASE recompute (ase_displacement for
+/// every image, then a plain sort), bit for bit and in order, on random
+/// triclinic cells with every pbc pattern, cutoffs up to three face heights,
+/// and atoms from tens to millions of cells outside the cell, so that S is
+/// large and its range sometimes too wide for the shift table or for the
+/// packed sort key.
+FA_TEST(random_inputs_match_per_candidate_ase_displacement_bit_for_bit) {
+    std::mt19937_64 rng(20261129);
+    std::uniform_int_distribution<std::size_t> count(1, 20);
+    std::uniform_real_distribution<double> factor(0.3, 3.0);
+    std::uniform_real_distribution<double> unit(0.0, 1.0);
+    std::uniform_real_distribution<double> far(5.0, 60.0);
+    for (int trial = 0; trial < 288; ++trial) {
+        const Mat3 cell = random_skewed_cell(rng);
+        const Pbc pbc{{(trial & 1) != 0, (trial & 2) != 0, (trial & 4) != 0}};
+        const int spread = (trial / 8) % 6;
+        const std::size_t n = count(rng);
+
+        // Fractional positions: in the cell, a few cells around it, a few
+        // atoms far out, everything far out, a cluster 1000 cells away, or
+        // atoms 2^21 cells out on either side.
+        // Only periodic axes are spread, as S is zero on the others (and a
+        // wide spread there makes vesin's search slow).
+        std::vector<double> pos;
+        for (std::size_t a = 0; a < n; ++a) {
+            Vec3 f{unit(rng), unit(rng), unit(rng)};
+            for (std::size_t k = 0; k < 3; ++k) {
+                if (!pbc[k]) {
+                    continue;
+                }
+                if (spread == 1) {
+                    f[k] = 5.0 * f[k] - 2.0;
+                } else if (spread == 2 && unit(rng) < 0.2) {
+                    f[k] += unit(rng) < 0.5 ? far(rng) : -far(rng);
+                } else if (spread == 3) {
+                    f[k] = 80.0 * f[k] - 40.0;
+                } else if (spread == 4) {
+                    f[k] += 1000.0;
+                } else if (spread == 5 && unit(rng) < 0.3) {
+                    f[k] += unit(rng) < 0.5 ? 2097152.0 : -2097152.0;
+                }
+            }
+            const Vec3 r = f * cell;
+            pos.insert(pos.end(), {r.x, r.y, r.z});
+        }
+
+        double height = std::numeric_limits<double>::infinity();
+        for (std::size_t k = 0; k < 3; ++k) {
+            const Vec3 normal = cross(cell.row((k + 1) % 3), cell.row((k + 2) % 3));
+            height = std::min(height, std::abs(cell.determinant()) / normal.norm());
+        }
+        const double cutoff = factor(rng) * height;
+
+        const std::vector<Pair> want = brute_force(pos, cell, pbc, cutoff, true);
+        FA_CHECK(identical(pairs_of(run(pos, cell, pbc, cutoff)), want, "sorted"));
+        FA_CHECK(identical(sorted_by_key(pairs_of(run(pos, cell, pbc, cutoff, true, false))), want,
+                           "unsorted"));
+
+        // A half list is sorted, and each of its pairs is a pair of the full
+        // list with the same bits.
+        const std::vector<Pair> half = pairs_of(run(pos, cell, pbc, cutoff, false));
+        FA_CHECK(half.size() * 2 == want.size());
+        std::vector<Pair> matched;
+        for (const Pair& p : half) {
+            const auto it =
+                std::lower_bound(want.begin(), want.end(), p,
+                                 [](const Pair& a, const Pair& b) { return a.key() < b.key(); });
+            if (it != want.end() && it->key() == p.key()) {
+                matched.push_back(*it);
+            }
+        }
+        FA_CHECK(identical(half, matched, "half"));
+    }
 }
 
 FA_TEST_MAIN()
