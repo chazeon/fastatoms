@@ -7,6 +7,7 @@
 #include "common.hpp"
 
 #ifdef FASTATOMS_WITH_NEIGHBORS
+#include "fastatoms/core/neighbor_batch.hpp"
 #include "fastatoms/core/neighbor_list.hpp"
 #endif
 
@@ -15,6 +16,69 @@ namespace fastatoms::bindings {
 #ifdef FASTATOMS_WITH_NEIGHBORS
 
 void bind_neighbors(py::module_& m) {
+    // Batched pairs over frames, for kind pairs with their own cutoffs
+    // (fastatoms/core/neighbor_batch.hpp). Arrays are copied to C order.
+    m.def(
+        "neighbor_list_batch",
+        [](const py::array_t<std::int32_t, py::array::c_style | py::array::forcecast>& kinds,
+           const std::array<bool, 3>& pbc,
+           const py::array_t<std::int32_t, py::array::c_style | py::array::forcecast>& pairs,
+           const py::array_t<double, py::array::c_style | py::array::forcecast>& cutoffs,
+           const py::array_t<double, py::array::c_style | py::array::forcecast>& positions,
+           const py::array_t<double, py::array::c_style | py::array::forcecast>& cells,
+           double skin) {
+            const auto n = static_cast<std::size_t>(kinds.size());
+            const auto np = static_cast<std::size_t>(cutoffs.size());
+            if (static_cast<std::size_t>(pairs.size()) != 2 * np) {
+                throw py::value_error("neighbor_list_batch: pairs must have 2 kinds per cutoff");
+            }
+            if (cells.size() % 9 != 0) {
+                throw py::value_error("neighbor_list_batch: cells must hold 9 values per frame");
+            }
+            const auto frames = static_cast<std::size_t>(cells.size()) / 9;
+            if (static_cast<std::size_t>(positions.size()) != frames * n * 3) {
+                throw py::value_error("neighbor_list_batch: positions must hold frames * N * 3 values");
+            }
+            std::vector<KindPair> kind_pairs(np);
+            for (std::size_t p = 0; p < np; ++p) {
+                kind_pairs[p] = {pairs.data()[2 * p], pairs.data()[2 * p + 1], cutoffs.data()[p]};
+            }
+            std::vector<std::int32_t> kind_of(kinds.data(), kinds.data() + n);
+            NeighborBatch batch;
+            {
+                py::gil_scoped_release release;
+                batch = neighbor_pairs_batch(kind_of, pbc, kind_pairs, positions.data(), cells.data(),
+                                             frames, skin);
+            }
+            const auto m = static_cast<py::ssize_t>(batch.size());
+            std::vector<std::size_t> offsets = batch.offsets;
+            const auto n_offsets = static_cast<py::ssize_t>(offsets.size());
+            py::dict out;
+            out["offsets"] = move_to_array(std::move(offsets), {n_offsets});
+            out["i"] = move_to_array(std::move(batch.i), {m});
+            out["j"] = move_to_array(std::move(batch.j), {m});
+            out["S"] = move_to_array(std::move(batch.S), {m, 3});
+            out["d"] = move_to_array(std::move(batch.d), {m});
+            out["rebuilds"] = batch.rebuilds;
+            return out;
+        },
+        py::arg("kinds"), py::arg("pbc"), py::arg("pairs"), py::arg("cutoffs"),
+        py::arg("positions"), py::arg("cells"), py::kw_only(), py::arg("skin") = 0.0,
+        R"doc(
+Neighbour pairs of many frames for a few kind pairs, each with its own cutoff.
+
+``kinds`` is one integer per atom, fixed across the trajectory; ``pairs`` is
+``(npairs, 2)`` kind pairs with ``cutoffs`` one per pair; ``positions`` holds
+every frame, ``(frames * natoms * 3)``, and ``cells`` ``(frames * 9)`` row-major.
+``skin`` is the Verlet skin: with a skin the search is reused across frames
+until it is no longer safe (the pairs are the same as with ``skin=0``).
+
+Returns a dict with ``offsets`` (frames + 1, unsigned 64-bit: frame f owns
+``offsets[f]:offsets[f + 1]``), ``i``, ``j`` (int32), ``S`` (n, 3, int32),
+``d`` (float64) and ``rebuilds`` (full searches run). Each unordered pair is
+returned once; see the C++ header for the canonical order.
+)doc");
+
     // Same signature and tuple order as ase.neighborlist.neighbor_list, with
     // the full (both directions) pair list that ASE returns.
     m.def(

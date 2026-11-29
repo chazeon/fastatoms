@@ -44,6 +44,9 @@ __all__ = [
 if hasattr(_core, "neighbor_list"):
     neighbor_list = _core.neighbor_list
     __all__.append("neighbor_list")
+if hasattr(_core, "neighbor_list_batch"):
+    neighbor_list_batch = _core.neighbor_list_batch
+    __all__.append("neighbor_list_batch")
 
 if hasattr(_core, "symmetry"):
     # Also importable as a module: `import fastatoms.symmetry`.
