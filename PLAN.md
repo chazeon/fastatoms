@@ -64,7 +64,8 @@ Work happens on the branch `wasm-core`; `main` is not touched.
 - calculators, MLIP, constraints, MD, optimize, NEB, phonon, symmetry,
   electronic, build, adsorption, analysis, forcefield, globalopt;
 - yaml-cpp, process, OUTCAR, conda, and the old examples and benchmarks.
-- XDATCAR stays only as a cheap frames reader.
+- XDATCAR stays a cheap frames reader. It also has a writer (`write_xdatcar`,
+  multi-frame, one atom list, Direct coordinates).
 
 ## 3. Target layout
 

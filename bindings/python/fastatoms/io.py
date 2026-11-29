@@ -251,7 +251,7 @@ def _serialise(frames: list[Atoms], as_list: bool, fmt: str, kwargs: dict[str, A
     if len(frames) > 1 and not _core.can_write_frames(fmt):
         raise ValueError(
             f"{fmt}-format can only store 1 Atoms object; use a multi-frame format "
-            f"(xyz, extxyz, cif) to write {len(frames)}"
+            f"(xyz, extxyz, cif, xdatcar) to write {len(frames)}"
         )
     return _core.write_all(frames, fmt, **kwargs)
 
@@ -268,7 +268,7 @@ def write(filename: Any, images: Any, format: str | None = None, **kwargs: Any) 
     """Write one Atoms, or a list of them, like ``ase.io.write``.
 
     ``filename`` is a path or a text file object. A list is written as several
-    frames for xyz, extxyz and cif (one data block per structure for cif); other
+    frames for xyz, extxyz, cif (one data block per structure) and xdatcar; other
     formats take one structure. The format is guessed from the file name when not
     given. ``.gz`` paths are compressed.
     """

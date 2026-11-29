@@ -2,7 +2,7 @@
 #pragma once
 
 /// \file vasp.hpp
-/// \brief POSCAR / CONTCAR (read + write) and XDATCAR (read).
+/// \brief POSCAR / CONTCAR and XDATCAR (read + write).
 ///
 /// XDATCAR frames headed "Cartesian configuration" are read as Cartesian
 /// (times the scale), unlike ASE 3.29, which treats every frame as Direct.
@@ -46,5 +46,19 @@ struct PoscarWriteOptions {
 /// Every frame of an XDATCAR, fixed-cell and variable-cell layouts.
 [[nodiscard]] std::vector<Atoms> read_xdatcar(std::string_view text,
                                               const PoscarReadOptions& options = {});
+
+struct XdatcarWriteOptions {
+    bool write_labels{true};  ///< "labels": species line from "labels", else symbols
+    std::string comment{};    ///< "comment": empty -> info["comment"] of frame 0, else the species
+};
+
+/// An XDATCAR (VASP 5 layout, Direct). Every frame must have frame 0's atoms
+/// in the same species order; frames must share frame 0's species line exactly,
+/// so labels must match too (Fe1 vs Fe is a mismatch). One header when all cells are equal, else a
+/// header before each frame (VASP's variable-cell layout). Numbers are the
+/// shortest decimals that read back to the same doubles.
+/// \throws FormatError for no frames, mismatched atom lists or a singular cell.
+[[nodiscard]] std::string write_xdatcar(const std::vector<Atoms>& frames,
+                                        const XdatcarWriteOptions& options = {});
 
 }  // namespace fastatoms::io

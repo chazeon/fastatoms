@@ -265,6 +265,23 @@ def read_vasp_xdatcar(filename: Any = "XDATCAR", index: Any = -1) -> Any:
     return _convert_frames(frames)
 
 
+def write_vasp_xdatcar(fd: Any, images: Any, label: Any = None) -> None:
+    """ase.io.vasp.write_vasp_xdatcar: a trajectory of Atoms (not one Atoms) as an XDATCAR."""
+    CALLS.append("write_vasp_xdatcar")
+    try:
+        frames = list(iter(images))
+    except TypeError as error:
+        raise TypeError("images should be a sequence of Atoms objects.") from error
+    # A single Atoms iterates over Atom objects, which have no symbols list.
+    if not frames or not all(hasattr(atoms, "get_chemical_symbols") for atoms in frames):
+        raise TypeError("images should be a sequence of Atoms objects.")
+    converted = [_to_fa(atoms, drop_constraints=True) for atoms in frames]
+    # An empty comment makes the C++ writer use the species of the consecutive runs, as ASE does.
+    comment = "" if label is None else str(label)
+    text = faio.write_string(converted, "xdatcar", comment=comment)
+    _emit(fd, text)
+
+
 def write_vasp(
     fd: Any,
     atoms: Any,
@@ -597,6 +614,7 @@ MODULE_PATCHES: dict[tuple[str, str], Any] = {
     ("ase.io.vasp", "read_vasp"): read_vasp,
     ("ase.io.vasp", "read_vasp_xdatcar"): read_vasp_xdatcar,
     ("ase.io.vasp", "write_vasp"): write_vasp,
+    ("ase.io.vasp", "write_vasp_xdatcar"): write_vasp_xdatcar,
     ("ase.io.extxyz", "read_xyz"): read_xyz,
     ("ase.io.extxyz", "read_extxyz"): read_xyz,
     ("ase.io.extxyz", "write_xyz"): write_xyz,
@@ -613,7 +631,7 @@ MODULE_PATCHES: dict[tuple[str, str], Any] = {
 # ASE io-registry name -> (reader, writer). None means ASE keeps its own.
 REGISTRY: dict[str, tuple[Any, Any]] = {
     "vasp": (read_vasp, write_vasp),
-    "vasp-xdatcar": (read_vasp_xdatcar, None),
+    "vasp-xdatcar": (read_vasp_xdatcar, write_vasp_xdatcar),
     "xyz": (read_plain_xyz, write_plain_xyz),
     "extxyz": (read_xyz, write_xyz),
     "cif": (read_cif, write_cif),

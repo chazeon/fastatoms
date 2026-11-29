@@ -53,7 +53,7 @@ io.read(text, { format: "extxyz", index: ":" });    // Atoms[]: all frames
 io.read(text, { format: "extxyz", index: "::2" });  // Atoms[]: every 2nd
 const atoms = await io.read(file);                  // File or Blob: Promise
 io.write(atoms, { filename: "CONTCAR" });           // string
-io.write(frames, { format: "cif" });                // list: xyz, extxyz, cif
+io.write(frames, { format: "cif" });                // list: xyz, extxyz, cif, xdatcar
 ```
 
 - Input: a string, an `ArrayBuffer` or `Uint8Array` (UTF-8, BOM stripped), or a

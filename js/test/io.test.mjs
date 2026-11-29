@@ -238,6 +238,32 @@ test("index: a malformed slice is an error before any frame is read", { skip: !h
   assert.deepEqual(xs(io.read(text, { format: "extxyz", index: " 1 : 3 " })), [1, 2]);
 });
 
+test("io.write takes a list for xdatcar: a 2-frame XDATCAR reads back as 2 frames", {
+  skip: !has("xdatcar"),
+}, () => {
+  const make = (dz) =>
+    Atoms.fromArrays({
+      symbols: ["Na", "Cl"],
+      positions: [0, 0, dz, 2.5, 2.5, 2.5],
+      cell: [5, 0, 0, 0, 5, 0, 0, 0, 5],
+      pbc: true,
+    });
+  const frames = [make(0), make(0.5)];
+  const text = io.write(frames, { format: "xdatcar" });
+  assert.equal((text.match(/^Direct configuration=/gm) ?? []).length, 2, "one configuration per frame");
+  frames.forEach((frame) => {
+    frame.dispose();
+  });
+
+  const back = io.read(text, { format: "xdatcar", index: ":" });
+  assert.equal(back.length, 2);
+  back.forEach((atoms) => {
+    assert.deepEqual(Array.from(atoms.getAtomicNumbers()), [11, 17]);
+  });
+  const z = back.map((atoms) => atoms.getPositions()[2]);
+  assert.ok(Math.abs(z[0]) < 1e-12 && Math.abs(z[1] - 0.5) < 1e-12, `z ${z}`);
+});
+
 test("io.write takes a list for cif: a 2-frame CIF reads back as 2 frames", {
   skip: !has("cif"),
 }, () => {

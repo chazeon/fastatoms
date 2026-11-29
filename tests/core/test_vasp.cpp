@@ -526,6 +526,150 @@ FA_TEST(xdatcar_variable_cell_layout) {
     FA_CHECK((frames[1].numbers() == std::vector<int>{26, 26, 8}));
 }
 
+namespace {
+
+/// Frames read back must have the same atoms, cell and labels; positions go
+/// through Direct coordinates, so they agree to rounding.
+void check_same_frames(const std::vector<Atoms>& a, const std::vector<Atoms>& b) {
+    FA_CHECK(a.size() == b.size());
+    for (std::size_t f = 0; f < std::min(a.size(), b.size()); ++f) {
+        FA_CHECK(a[f].numbers() == b[f].numbers());
+        FA_CHECK(a[f].labels() == b[f].labels());
+        FA_CHECK(a[f].cell().matrix().m == b[f].cell().matrix().m);
+        for (std::size_t k = 0; k < a[f].positions().size(); ++k) {
+            FA_CHECK_CLOSE(a[f].positions()[k], b[f].positions()[k], 1e-12);
+        }
+    }
+}
+
+}  // namespace
+
+FA_TEST(xdatcar_write_fixed_cell_round_trip) {
+    const auto frames = fastatoms::io::read_xdatcar(fixture("XDATCAR_fixed"));
+    const std::string text = fastatoms::io::write_xdatcar(frames);
+    // One header, then a block per frame, numbered from 1.
+    FA_CHECK(text.find("Direct configuration=1\n") != std::string::npos);
+    FA_CHECK(text.find("Direct configuration=2\n") != std::string::npos);
+    std::size_t headers = 0;
+    for (std::size_t at = text.find("\n1.0\n"); at != std::string::npos; at = text.find("\n1.0\n", at + 1)) {
+        ++headers;
+    }
+    FA_CHECK(headers == 1);
+    check_same_frames(fastatoms::io::read_xdatcar(text), frames);
+}
+
+FA_TEST(xdatcar_write_variable_cell_repeats_the_header) {
+    const auto frames = fastatoms::io::read_xdatcar(fixture("XDATCAR_variable"));
+    const std::string text = fastatoms::io::write_xdatcar(frames);
+    std::size_t headers = 0;
+    for (std::size_t at = text.find("\n1.0\n"); at != std::string::npos; at = text.find("\n1.0\n", at + 1)) {
+        ++headers;
+    }
+    FA_CHECK(headers == 2);
+    check_same_frames(fastatoms::io::read_xdatcar(text), frames);
+}
+
+FA_TEST(xdatcar_write_keeps_labels_and_goes_through_the_registry) {
+    const std::string poscar = "x\n1.0\n4 0 0\n0 4 0\n0 0 4\nFe1 Fe2 O\n1 1 2\nDirect\n"
+                               "0 0 0\n0.5 0.5 0.5\n0.25 0 0\n0 0.25 0\n";
+    const Atoms atoms = fastatoms::io::read_poscar(poscar);
+    const std::vector<Atoms> frames{atoms, atoms};
+    const std::string text = fastatoms::io::write_all(frames, "vasp-xdatcar");
+    FA_CHECK(text.find("Fe1 Fe2 O\n1 1 2\n") != std::string::npos);
+    FA_CHECK(text.rfind("x\n", 0) == 0);  // the comment of frame 0
+    check_same_frames(fastatoms::io::read_all(text, "xdatcar"), frames);
+    FA_CHECK(fastatoms::io::can_write("xdatcar") && fastatoms::io::can_write_frames("xdatcar"));
+    // One frame through write(): a one-block XDATCAR.
+    const std::string one = fastatoms::io::write(atoms, "xdatcar");
+    FA_CHECK(fastatoms::io::read_all(one, "xdatcar").size() == 1);
+    // labels=false writes the element symbols.
+    fastatoms::Value options{fastatoms::Value::Map{}};
+    options["labels"] = fastatoms::Value(false);
+    options["comment"] = fastatoms::Value(std::string("md run"));
+    const std::string plain = fastatoms::io::write_all(frames, "xdatcar", options);
+    FA_CHECK(plain.find("Fe O\n2 2\n") != std::string::npos);
+    FA_CHECK(plain.rfind("md run\n", 0) == 0);
+}
+
+FA_TEST(xdatcar_write_rejects_mismatched_frames) {
+    const auto frames = fastatoms::io::read_xdatcar(fixture("XDATCAR_fixed"));
+    std::vector<Atoms> bad{frames[0], frames[0].repeat(2, 1, 1)};
+    FA_CHECK_THROWS(fastatoms::io::write_xdatcar(bad), FormatError);
+    Atoms swapped = frames[0];
+    std::vector<int> numbers = swapped.numbers();
+    std::swap(numbers.front(), numbers.back());
+    swapped.set_numbers(numbers);
+    swapped.set_string_array("labels", swapped.symbols());
+    FA_CHECK_THROWS(fastatoms::io::write_xdatcar({frames[0], swapped}), FormatError);
+    FA_CHECK_THROWS(fastatoms::io::write_xdatcar({}), FormatError);
+    Atoms flat = frames[0];
+    flat.set_cell(Cell());
+    FA_CHECK_THROWS(fastatoms::io::write_xdatcar({flat}), FormatError);
+}
+
+FA_TEST(xdatcar_write_rejects_a_comment_that_reads_as_a_configuration_line) {
+    const auto frames = fastatoms::io::read_xdatcar(fixture("XDATCAR_variable"));
+    fastatoms::io::XdatcarWriteOptions options;
+    options.comment = "Direct configuration=1";
+    FA_CHECK_THROWS(fastatoms::io::write_xdatcar(frames, options), FormatError);
+}
+
+// A comment from info that reads as a configuration line is ignored, not an error.
+FA_TEST(xdatcar_write_falls_back_from_a_configuration_comment_in_info) {
+    const auto frames = fastatoms::io::read_xdatcar(fixture("XDATCAR_variable"));
+    std::vector<Atoms> tagged = frames;
+    tagged[0].info()["comment"] = fastatoms::Value(std::string("configuration=3"));
+    const std::string text = fastatoms::io::write_xdatcar(tagged);
+    FA_CHECK(text.substr(0, text.find('\n')) == "Fe O");  // the species line
+    FA_CHECK(text.find("configuration=3") == std::string::npos);
+    check_same_frames(fastatoms::io::read_xdatcar(text), frames);
+}
+
+// A whitespace-only comment has no tokens, so the fallbacks apply: the comment
+// the reader stored in info, then the species line.
+FA_TEST(xdatcar_write_blank_comment_falls_back) {
+    const auto frames = fastatoms::io::read_xdatcar(fixture("XDATCAR_variable"));
+    for (const char* blank : {" ", "\n"}) {
+        fastatoms::io::XdatcarWriteOptions options;
+        options.comment = blank;
+        const std::string text = fastatoms::io::write_xdatcar(frames, options);
+        FA_CHECK(text.substr(0, text.find('\n')) == "Fe O XDATCAR variable cell");
+        check_same_frames(fastatoms::io::read_xdatcar(text), frames);
+    }
+    std::vector<Atoms> tagged = frames;
+    tagged[0].info()["comment"] = fastatoms::Value(std::string("  "));
+    const std::string text = fastatoms::io::write_xdatcar(tagged);
+    FA_CHECK(text.substr(0, text.find('\n')) == "Fe O");
+    check_same_frames(fastatoms::io::read_xdatcar(text), frames);
+}
+
+FA_TEST(xdatcar_write_rejects_frames_without_atoms) {
+    const auto frames = fastatoms::io::read_xdatcar(fixture("XDATCAR_fixed"));
+    const Atoms empty;
+    FA_CHECK(format_error([&] { (void)fastatoms::io::write_xdatcar({empty}); })
+                 .find("frame 0 has no atoms") != std::string::npos);
+    FA_CHECK(format_error([&] { (void)fastatoms::io::write_xdatcar({frames[0], empty}); })
+                 .find("frame 1 has no atoms") != std::string::npos);
+}
+
+FA_TEST(xdatcar_write_rejects_non_finite_values) {
+    const auto frames = fastatoms::io::read_xdatcar(fixture("XDATCAR_fixed"));
+    const double nan = std::nan("");
+    Atoms bad_position = frames[0];
+    std::vector<double> positions = bad_position.positions();
+    positions[4] = nan;
+    bad_position.set_positions(positions);
+    FA_CHECK(format_error([&] { (void)fastatoms::io::write_xdatcar({frames[0], bad_position}); })
+                 .find("frame 1 has a non-finite position") != std::string::npos);
+
+    Atoms bad_cell = frames[0];
+    fastatoms::Mat3 matrix = frames[0].cell().matrix();
+    matrix.m[4] = nan;
+    bad_cell.set_cell(Cell(matrix));
+    FA_CHECK(format_error([&] { (void)fastatoms::io::write_xdatcar({bad_cell}); })
+                 .find("frame 0 has a non-finite cell entry") != std::string::npos);
+}
+
 // ---------------------------------------------------------------- edge cases
 
 // "Cubic" is a word, not a label, so a VASP 4 comment line of it gives no species.

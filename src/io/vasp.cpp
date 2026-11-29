@@ -550,6 +550,77 @@ struct Group {
     std::vector<std::size_t> atoms;
 };
 
+/// The species line entries of `atoms`. A label is written only if it
+/// resolves to the atom's own element and would survive the species line as
+/// one token; otherwise the symbol is. With `sort`, atoms are grouped by name
+/// in first-appearance order; otherwise only consecutive runs are grouped.
+std::vector<Group> species_groups(const Atoms& atoms, bool write_labels, bool sort) {
+    const std::size_t n = atoms.size();
+    std::vector<std::string> names = atoms.symbols();
+    if (write_labels) {
+        const std::vector<std::string> labels = atoms.labels();
+        const std::vector<int> numbers = atoms.numbers();
+        for (std::size_t i = 0; i < n; ++i) {
+            const std::string& label = labels[i];
+            const bool one_token = !label.empty() && tokens(label).size() == 1 &&
+                                   label.find_first_of("#!") == std::string::npos;
+            if (one_token && try_number_from_label(label) == numbers[i]) {
+                names[i] = label;
+            }
+        }
+    }
+    std::vector<Group> groups;
+    if (sort) {
+        std::map<std::string, std::size_t> index;
+        for (std::size_t i = 0; i < n; ++i) {
+            const auto [it, inserted] = index.try_emplace(names[i], groups.size());
+            if (inserted) {
+                groups.push_back({names[i], {}});
+            }
+            groups[it->second].atoms.push_back(i);
+        }
+    } else {
+        for (std::size_t i = 0; i < n; ++i) {
+            if (groups.empty() || groups.back().name != names[i]) {
+                groups.push_back({names[i], {}});
+            }
+            groups.back().atoms.push_back(i);
+        }
+    }
+    return groups;
+}
+
+/// The cell rows, the species line (when `vasp5`) and the counts, each line
+/// ending in a newline: the part of a POSCAR or XDATCAR header after the
+/// comment.
+void append_lattice_and_species(std::string& out, const Atoms& atoms, const std::vector<Group>& groups,
+                                bool vasp5) {
+    out += "1.0\n";
+    for (std::size_t r = 0; r < 3; ++r) {
+        const Vec3 v = atoms.cell().vector(r);
+        const double row[3] = {v.x, v.y, v.z};
+        append_vec(out, row);
+        out += '\n';
+    }
+    if (vasp5) {
+        for (std::size_t g = 0; g < groups.size(); ++g) {
+            out += (g == 0 ? "" : " ") + groups[g].name;
+        }
+        out += '\n';
+    }
+    for (std::size_t g = 0; g < groups.size(); ++g) {
+        out += (g == 0 ? "" : " ") + std::to_string(groups[g].atoms.size());
+    }
+    out += '\n';
+}
+
+/// A comment for one header line: no line breaks.
+std::string one_line(std::string text) {
+    std::replace(text.begin(), text.end(), '\n', ' ');
+    std::replace(text.begin(), text.end(), '\r', ' ');
+    return text;
+}
+
 }  // namespace
 
 Atoms read_poscar(std::string_view text, const PoscarReadOptions& options) {
@@ -595,41 +666,7 @@ Atoms read_poscar(std::string_view text, const PoscarReadOptions& options) {
 
 std::string write_poscar(const Atoms& atoms, const PoscarWriteOptions& options) {
     const std::size_t n = atoms.size();
-    // A label is written only if it resolves to the atom's own element and
-    // would survive the species line as one token; otherwise the symbol is.
-    const std::vector<std::string> symbols = atoms.symbols();
-    std::vector<std::string> names = symbols;
-    if (options.write_labels) {
-        const std::vector<std::string> labels = atoms.labels();
-        const std::vector<int> numbers = atoms.numbers();
-        for (std::size_t i = 0; i < n; ++i) {
-            const std::string& label = labels[i];
-            const bool one_token = !label.empty() && tokens(label).size() == 1 &&
-                                   label.find_first_of("#!") == std::string::npos;
-            if (one_token && try_number_from_label(label) == numbers[i]) {
-                names[i] = label;
-            }
-        }
-    }
-
-    std::vector<Group> groups;
-    if (options.sort) {
-        std::map<std::string, std::size_t> index;
-        for (std::size_t i = 0; i < n; ++i) {
-            const auto [it, inserted] = index.try_emplace(names[i], groups.size());
-            if (inserted) {
-                groups.push_back({names[i], {}});
-            }
-            groups[it->second].atoms.push_back(i);
-        }
-    } else {
-        for (std::size_t i = 0; i < n; ++i) {
-            if (groups.empty() || groups.back().name != names[i]) {
-                groups.push_back({names[i], {}});
-            }
-            groups.back().atoms.push_back(i);
-        }
-    }
+    const std::vector<Group> groups = species_groups(atoms, options.write_labels, options.sort);
     std::vector<std::size_t> order;
     order.reserve(n);
     for (const Group& g : groups) {
@@ -665,31 +702,15 @@ std::string write_poscar(const Atoms& atoms, const PoscarWriteOptions& options) 
     if (comment.empty()) {
         comment = atoms.formula();
     }
-    std::replace(comment.begin(), comment.end(), '\n', ' ');
-    std::replace(comment.begin(), comment.end(), '\r', ' ');
+    comment = one_line(std::move(comment));
     if (!options.vasp5 && tokens(comment) != tokens(species_line)) {
         throw FormatError("vasp: with vasp5=false the comment line is the species line, so the "
                           "comment must be \"" + species_line + "\" or empty; "
                           "use vasp5=true to write a comment of your own");
     }
 
-    std::string out = comment + "\n1.0\n";
-    for (std::size_t r = 0; r < 3; ++r) {
-        const Vec3 v = atoms.cell().vector(r);
-        const double row[3] = {v.x, v.y, v.z};
-        append_vec(out, row);
-        out += '\n';
-    }
-    if (options.vasp5) {
-        for (std::size_t g = 0; g < groups.size(); ++g) {
-            out += (g == 0 ? "" : " ") + groups[g].name;
-        }
-        out += '\n';
-    }
-    for (std::size_t g = 0; g < groups.size(); ++g) {
-        out += (g == 0 ? "" : " ") + std::to_string(groups[g].atoms.size());
-    }
-    out += '\n';
+    std::string out = comment + "\n";
+    append_lattice_and_species(out, atoms, groups, options.vasp5);
 
     if (selective) {
         out += "Selective dynamics\n";
@@ -787,6 +808,100 @@ std::vector<Atoms> read_xdatcar(std::string_view text, const PoscarReadOptions& 
         frames.back().info()[std::string("truncated")] = Value(true);
     }
     return frames;
+}
+
+
+std::string write_xdatcar(const std::vector<Atoms>& frames, const XdatcarWriteOptions& options) {
+    if (frames.empty()) {
+        throw FormatError("xdatcar: no frames to write");
+    }
+    const Atoms& first = frames.front();
+    const std::vector<Group> groups = species_groups(first, options.write_labels, false);
+    std::vector<std::string> names;
+    names.reserve(groups.size());
+    for (const Group& g : groups) {
+        names.push_back(g.name);
+    }
+
+    // The comment heads every repeated header, and the reader takes a line
+    // that reads as a configuration line for a frame header. A blank comment
+    // counts as none.
+    std::string comment = one_line(options.comment);
+    if (tokens(comment).empty()) {
+        comment.clear();
+    } else if (configuration_mode(comment)) {
+        throw FormatError("xdatcar: the comment would read as a configuration line, which the "
+                          "reader takes for a frame header");
+    }
+    if (comment.empty()) {
+        const Value* c = first.info().find("comment");
+        if (c != nullptr && c->is_string()) {
+            comment = one_line(c->as_string());
+            if (tokens(comment).empty() || configuration_mode(comment)) {
+                comment.clear();
+            }
+        }
+    }
+    if (comment.empty()) {
+        for (std::size_t g = 0; g < groups.size(); ++g) {
+            comment += (g == 0 ? "" : " ") + first.symbol(groups[g].atoms.front());
+        }
+    }
+
+    // One header when every frame has the first frame's cell (VASP's
+    // fixed-cell layout); otherwise a header before each frame, as VASP
+    // writes a variable-cell run.
+    bool fixed_cell = true;
+    for (std::size_t f = 0; f < frames.size(); ++f) {
+        const Atoms& frame = frames[f];
+        const std::string where = "xdatcar: frame " + std::to_string(f);
+        if (frame.size() == 0) {
+            throw FormatError(where + " has no atoms");
+        }
+        if (frame.size() != first.size()) {
+            throw FormatError(where + " has " + std::to_string(frame.size()) + " atoms, frame 0 has " +
+                              std::to_string(first.size()) + "; an XDATCAR keeps one atom list");
+        }
+        const std::vector<Group> own = species_groups(frame, options.write_labels, false);
+        bool same = own.size() == groups.size();
+        for (std::size_t g = 0; same && g < own.size(); ++g) {
+            same = own[g].name == names[g] && own[g].atoms.size() == groups[g].atoms.size();
+        }
+        if (!same) {
+            throw FormatError(where + " has other species than frame 0; an XDATCAR keeps one atom list");
+        }
+        // NaN passes is_invertible, and "nan" or "inf" would not read back.
+        for (const double v : frame.cell().matrix().m) {
+            if (!std::isfinite(v)) {
+                throw FormatError(where + " has a non-finite cell entry");
+            }
+        }
+        for (const double v : frame.positions()) {
+            if (!std::isfinite(v)) {
+                throw FormatError(where + " has a non-finite position");
+            }
+        }
+        if (!frame.cell().is_invertible()) {
+            throw FormatError(where + " has no invertible cell; XDATCAR positions are Direct");
+        }
+        fixed_cell = fixed_cell && frame.cell().matrix().m == first.cell().matrix().m;
+    }
+
+    std::string out;
+    for (std::size_t f = 0; f < frames.size(); ++f) {
+        const Atoms& frame = frames[f];
+        if (f == 0 || !fixed_cell) {
+            out += comment + "\n";
+            append_lattice_and_species(out, frame, groups, true);
+        }
+        out += "Direct configuration=" + std::to_string(f + 1) + "\n";
+        const std::vector<double> frac = frame.scaled_positions();
+        for (std::size_t i = 0; i < frame.size(); ++i) {
+            append_vec(out, frac.data() + 3 * i);
+            out += '\n';
+        }
+    }
+    return out;
 }
 
 }  // namespace fastatoms::io

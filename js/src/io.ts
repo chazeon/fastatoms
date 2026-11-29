@@ -32,7 +32,7 @@ export type IOInput = TextInput | Blob;
  * species: ["Fe", "O"] })`.
  */
 export interface IOOptions {
-  /** Format name ("vasp", "xyz", "extxyz", "cif", "lammps-data", "lammps-dump"). */
+  /** Format name ("vasp", "xdatcar", "xyz", "extxyz", "cif", "lammps-data", "lammps-dump"). */
   format?: string;
   /**
    * File name. Used to guess the format and named in error messages. A File
@@ -327,8 +327,8 @@ export interface WriteOptions {
 
 /**
  * Serialise one structure, or a list of them, and return the text. A list
- * needs a format that holds several frames (xyz, extxyz, cif). The format
- * comes from `format`, else from `filename`.
+ * needs a format that holds several frames (xyz, extxyz, cif, xdatcar). The
+ * format comes from `format`, else from `filename`.
  *
  * @throws if no format can be found, if a list is given for a single-frame
  *   format (as ASE does), or if the list is empty.
@@ -354,7 +354,7 @@ export function write(atoms: Atoms | readonly Atoms[], options: WriteOptions = {
   }
   if (!mod.canWriteFrames(format)) {
     throw new Error(
-      `write: format "${format}" holds one structure; pass a single Atoms (multi-frame formats: xyz, extxyz, cif)`,
+      `write: format "${format}" holds one structure; pass a single Atoms (multi-frame formats: xyz, extxyz, cif, xdatcar)`,
     );
   }
   if (atoms.length === 0) {

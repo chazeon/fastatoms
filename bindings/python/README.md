@@ -41,7 +41,7 @@ internals, `tests/`, private helpers) may change at any time.
 - `fastatoms.io.read_string(text, format, index=None, **options)`,
   `fastatoms.io.iread(...)` (every frame by default),
   `fastatoms.io.write(filename, images, format=None, **options)` and
-  `write_string(...)`. A list of images is accepted for `xyz`, `extxyz` and `cif`.
+  `write_string(...)`. A list of images is accepted for `xyz`, `extxyz`, `cif` and `xdatcar`.
 - Format names: `vasp`, `xdatcar`, `xyz` (plain), `extxyz`, `cif`, `lammps-data`,
   `lammps-dump`, with ASE's names accepted as aliases. Guessing follows ASE's
   precedence: special file names, then strong content signatures, then the

@@ -382,6 +382,58 @@ def test_write_string_list_rule() -> None:
         fastatoms.io.write_string([_cell_atoms(), _cell_atoms()], "vasp")
 
 
+def test_write_xdatcar_frames_read_back_and_match_ase(tmp_path: Path) -> None:
+    frames = [_shifted_atoms(0.1 * i) for i in range(3)]
+    text = fastatoms.io.write_string(frames, "xdatcar")
+    assert text.count("Direct configuration=") == 3
+    path = tmp_path / "XDATCAR"
+    path.write_text(text)
+
+    ours = fastatoms.io.read(path, index=slice(None))
+    theirs = ase_io.read(path, index=":", format="vasp-xdatcar")
+    assert len(ours) == len(theirs) == 3
+    for mine, ase_atoms in zip(ours, theirs, strict=True):
+        assert list(mine.numbers) == list(ase_atoms.numbers)
+        np.testing.assert_allclose(np.asarray(mine.cell), ase_atoms.cell.array, atol=1e-12)
+        np.testing.assert_allclose(np.asarray(mine.positions), ase_atoms.positions, atol=1e-12)
+
+
+def test_write_xdatcar_variable_cell_repeats_the_header(tmp_path: Path) -> None:
+    frames = []
+    for i in range(3):
+        frames.append(
+            fastatoms.Atoms(
+                numbers=[26, 8],
+                positions=[[0.0, 0.0, 0.1 * i], [1.0, 1.0, 1.0]],
+                cell=np.eye(3) * (4.0 + 0.5 * i),
+                pbc=True,
+            )
+        )
+    text = fastatoms.io.write_string(frames, "xdatcar")
+    assert text.count("Direct configuration=") == 3
+    path = tmp_path / "XDATCAR"
+    path.write_text(text)
+
+    ours = fastatoms.io.read(path, index=slice(None))
+    theirs = ase_io.read(path, index=":", format="vasp-xdatcar")
+    for i, (mine, ase_atoms) in enumerate(zip(ours, theirs, strict=True)):
+        expected = 4.0 + 0.5 * i
+        assert np.asarray(mine.cell)[0, 0] == pytest.approx(expected, abs=1e-12)
+        np.testing.assert_allclose(np.asarray(mine.cell), ase_atoms.cell.array, atol=1e-12)
+        np.testing.assert_allclose(np.asarray(mine.positions), ase_atoms.positions, atol=1e-12)
+
+
+def test_write_xdatcar_mismatched_frames_raise_format_error() -> None:
+    other = fastatoms.Atoms(
+        numbers=[26],
+        positions=[[0.0, 0.0, 0.0]],
+        cell=np.eye(3) * 4.0,
+        pbc=True,
+    )
+    with pytest.raises(fastatoms.FormatError):
+        fastatoms.io.write_string([_cell_atoms(), other], "xdatcar")
+
+
 def test_public_aliases_point_at_the_io_module() -> None:
     assert fastatoms.io is fio
     assert fastatoms.read is fio.read

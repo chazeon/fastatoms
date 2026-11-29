@@ -264,6 +264,9 @@ std::string write(const Atoms& atoms, const std::string& format_in, const Value&
         o.comment = get_string(options, "comment", "");
         return write_poscar(atoms, o);
     }
+    if (format == "xdatcar") {
+        return write_all({atoms}, format, options);
+    }
 #endif
 #ifdef FASTATOMS_WITH_XYZ
     if (format == "xyz" || format == "extxyz") {
@@ -306,7 +309,8 @@ std::string write(const Atoms& atoms, const std::string& format_in, const Value&
 
 bool can_write_frames(const std::string& format_in) {
     const std::string format = canonical(format_in);
-    return (format == "xyz" || format == "extxyz" || format == "cif") && can_write(format);
+    return (format == "xyz" || format == "extxyz" || format == "cif" || format == "xdatcar") &&
+           can_write(format);
 }
 
 std::string write_all(const std::vector<Atoms>& frames, const std::string& format_in,
@@ -315,6 +319,16 @@ std::string write_all(const std::vector<Atoms>& frames, const std::string& forma
     if (frames.empty()) {
         throw FormatError("no frames to write");
     }
+#ifdef FASTATOMS_WITH_VASP
+    // Before the one-frame shortcut: write() sends a single xdatcar frame here.
+    if (format == "xdatcar") {
+        check_keys(options, format, {"labels", "comment"});
+        XdatcarWriteOptions o;
+        o.write_labels = get_bool(options, "labels", o.write_labels);
+        o.comment = get_string(options, "comment", "");
+        return write_xdatcar(frames, o);
+    }
+#endif
     if (frames.size() == 1) {
         return write(frames.front(), format, options);
     }
@@ -527,7 +541,7 @@ std::vector<std::string> available_formats() {
 
 bool can_write(const std::string& format_in) {
     const std::string format = canonical(format_in);
-    for (const char* writable : {"vasp", "xyz", "extxyz", "cif", "lammps-data"}) {
+    for (const char* writable : {"vasp", "xdatcar", "xyz", "extxyz", "cif", "lammps-data"}) {
         if (format == writable) {
             const auto available = available_formats();
             return std::find(available.begin(), available.end(), format) != available.end();
