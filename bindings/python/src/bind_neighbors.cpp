@@ -2,6 +2,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <stdexcept>
+#include <cmath>
 #include <string>
 
 #include "common.hpp"
@@ -15,14 +16,37 @@ namespace fastatoms::bindings {
 
 #ifdef FASTATOMS_WITH_NEIGHBORS
 
+namespace {
+
+/// Kinds from a float array (the Python values are converted with forcecast,
+/// which would truncate 1.5 or NaN silently): each value must be a whole number
+/// in [0, 2**31 - 1].
+std::vector<std::int32_t> whole_kinds(const py::array_t<double, py::array::c_style | py::array::forcecast>& values,
+                                      const char* what) {
+    std::vector<std::int32_t> out;
+    out.reserve(static_cast<std::size_t>(values.size()));
+    const double* data = values.data();
+    for (py::ssize_t k = 0; k < values.size(); ++k) {
+        const double v = data[k];
+        if (!std::isfinite(v) || v != std::floor(v) || v < 0.0 || v > 2147483647.0) {
+            throw py::value_error(std::string("neighbor_list_batch: ") + what +
+                                  " must be whole numbers in [0, 2**31 - 1]");
+        }
+        out.push_back(static_cast<std::int32_t>(v));
+    }
+    return out;
+}
+
+}  // namespace
+
 void bind_neighbors(py::module_& m) {
     // Batched pairs over frames, for kind pairs with their own cutoffs
     // (fastatoms/core/neighbor_batch.hpp). Arrays are copied to C order.
     m.def(
         "neighbor_list_batch",
-        [](const py::array_t<std::int32_t, py::array::c_style | py::array::forcecast>& kinds,
+        [](const py::array_t<double, py::array::c_style | py::array::forcecast>& kinds,
            const std::array<bool, 3>& pbc,
-           const py::array_t<std::int32_t, py::array::c_style | py::array::forcecast>& pairs,
+           const py::array_t<double, py::array::c_style | py::array::forcecast>& pairs,
            const py::array_t<double, py::array::c_style | py::array::forcecast>& cutoffs,
            const py::array_t<double, py::array::c_style | py::array::forcecast>& positions,
            const py::array_t<double, py::array::c_style | py::array::forcecast>& cells,
@@ -32,6 +56,8 @@ void bind_neighbors(py::module_& m) {
             if (static_cast<std::size_t>(pairs.size()) != 2 * np) {
                 throw py::value_error("neighbor_list_batch: pairs must have 2 kinds per cutoff");
             }
+            const std::vector<std::int32_t> kind_of = whole_kinds(kinds, "kinds");
+            const std::vector<std::int32_t> pair_kinds = whole_kinds(pairs, "pair kinds");
             if (cells.size() % 9 != 0) {
                 throw py::value_error("neighbor_list_batch: cells must hold 9 values per frame");
             }
@@ -41,9 +67,8 @@ void bind_neighbors(py::module_& m) {
             }
             std::vector<KindPair> kind_pairs(np);
             for (std::size_t p = 0; p < np; ++p) {
-                kind_pairs[p] = {pairs.data()[2 * p], pairs.data()[2 * p + 1], cutoffs.data()[p]};
+                kind_pairs[p] = {pair_kinds[2 * p], pair_kinds[2 * p + 1], cutoffs.data()[p]};
             }
-            std::vector<std::int32_t> kind_of(kinds.data(), kinds.data() + n);
             NeighborBatch batch;
             {
                 py::gil_scoped_release release;
@@ -72,6 +97,11 @@ Neighbour pairs of many frames for a few kind pairs, each with its own cutoff.
 every frame, ``(frames * natoms * 3)``, and ``cells`` ``(frames * 9)`` row-major.
 ``skin`` is the Verlet skin: with a skin the search is reused across frames
 until it is no longer safe (the pairs are the same as with ``skin=0``).
+
+``kinds`` and ``pairs`` must hold whole numbers in [0, 2**31 - 1]. For a kind
+pair (a, b) with a < b, ``i`` is the atom of kind a and ``j`` the atom of kind b;
+for a == b the pairs are the unordered ones with ``i <= j``. The cell
+list keeps one bin table per listed kind, so list only the kinds you need.
 
 Returns a dict with ``offsets`` (frames + 1, unsigned 64-bit: frame f owns
 ``offsets[f]:offsets[f + 1]``), ``i``, ``j`` (int32), ``S`` (n, 3, int32),

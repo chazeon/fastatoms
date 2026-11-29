@@ -38,8 +38,8 @@ def reference_frame(
     out: dict[tuple[int, ...], float] = {}
     for k in range(len(i)):
         ka, kb = int(kinds[i[k]]), int(kinds[j[k]])
-        c = cutoff.get((min(ka, kb), max(ka, kb)))
-        if c is None or not d[k] < c:
+        cut = cutoff.get((min(ka, kb), max(ka, kb)))
+        if cut is None or not d[k] < cut:
             continue
         s = tuple(int(x) for x in S[k])
         positive = next((x for x in s if x != 0), 0) > 0
@@ -114,4 +114,31 @@ def test_bad_shapes_raise() -> None:
     with pytest.raises(ValueError):
         fastatoms.neighbor_list_batch(
             kinds, (True, True, True), np.array([[0, 0]]), np.array([2.0]), np.zeros(8), np.eye(3).reshape(9)
+        )
+
+
+def test_kinds_must_be_whole_numbers() -> None:
+    cell = np.eye(3).reshape(9)
+    positions = np.zeros(9)
+    pairs = np.array([[0, 1]])
+    cutoffs = np.array([2.0])
+    for bad in (1.5, float("nan"), float("inf"), -1.0, 2.0**31):
+        with pytest.raises(ValueError, match="whole numbers"):
+            fastatoms.neighbor_list_batch(np.array([0, bad, 1]), (True, True, True), pairs, cutoffs, positions, cell)
+        with pytest.raises(ValueError, match="whole numbers"):
+            fastatoms.neighbor_list_batch(
+                np.array([0, 1, 1]), (True, True, True), np.array([[0, bad]]), cutoffs, positions, cell
+            )
+
+
+def test_non_finite_input_raises() -> None:
+    kinds = np.array([0, 1])
+    cell = np.eye(3).reshape(9)
+    with pytest.raises(ValueError, match="finite"):
+        fastatoms.neighbor_list_batch(
+            kinds, (True, True, True), np.array([[0, 1]]), np.array([2.0]), np.array([np.nan, 0, 0, 1, 1, 1]), cell
+        )
+    with pytest.raises(ValueError, match="finite"):
+        fastatoms.neighbor_list_batch(
+            kinds, (True, True, True), np.array([[0, 1]]), np.array([2.0]), np.zeros(6), np.full(9, np.inf)
         )

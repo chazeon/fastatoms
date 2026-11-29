@@ -67,20 +67,36 @@ export type NeighborResult<Q extends string> = {
   [K in NeighborKey as K extends CharsOf<Q> ? K : never]: NeighborArrays[K];
 };
 
-/** One kind pair of `neighborListBatch`, searched up to `cutoff` (Angstrom). */
+/**
+ * One kind pair of `neighborListBatch`, searched up to `cutoff` (Angstrom).
+ * `a` and `b` are kinds (whole numbers in [0, 2**31 - 1]); they may be equal.
+ * The pair is normalised so that `i` in the result is the atom of the smaller
+ * kind: `{ a: 2, b: 1 }` gives `i` of kind 1 and `j` of kind 2.
+ */
 export interface KindPairCutoff {
-  /** Kinds of the two atoms, non-negative integers. `a` and `b` may be equal. */
   a: number;
   b: number;
   cutoff: number;
 }
 
+/** A whole number in [0, 2**31 - 1], as a kind must be. */
+function wholeKind(value: unknown, what: string): number {
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > 2147483647) {
+    throw new Error(`neighborListBatch: ${what} must be whole numbers in [0, 2**31 - 1], got ${String(value)}`);
+  }
+  return value;
+}
+
 export interface NeighborBatchInput {
-  /** Kind of each atom (N values), fixed across the batch. */
+  /** Kind of each atom (N values, whole numbers in [0, 2**31 - 1]), fixed across the batch. */
   kinds: ArrayLike<number>;
   /** Periodic flags along the three cell vectors. */
   pbc: ArrayLike<boolean>;
-  /** Kind pairs to search, each with its own cutoff. Kinds not listed are never searched. */
+  /**
+   * Kind pairs to search, each with its own cutoff. Kinds not listed are never
+   * searched. The cell list keeps one bin table per listed kind, so list only
+   * the kinds the pairs need.
+   */
   pairs: readonly KindPairCutoff[];
   /** Cartesian positions of every frame, frame-major: F * N * 3 values. */
   positions: ArrayLike<number>;
@@ -145,17 +161,12 @@ export function neighborListBatch(input: NeighborBatchInput): NeighborBatchResul
       `neighborListBatch: positions must hold ${frames} frames of ${n} atoms * 3 values, got ${input.positions.length}`,
     );
   }
-  for (const pair of input.pairs) {
-    if (!Number.isInteger(pair.a) || !Number.isInteger(pair.b) || pair.a < 0 || pair.b < 0) {
-      throw new Error("neighborListBatch: pair kinds must be non-negative integers");
-    }
-  }
-  const kinds = Int32Array.from(input.kinds);
+  const kinds = Int32Array.from(Array.from(input.kinds, (k) => wholeKind(k, "kinds")));
   const pairKinds = new Int32Array(2 * input.pairs.length);
   const cutoffs = new Float64Array(input.pairs.length);
   input.pairs.forEach((pair, p) => {
-    pairKinds[2 * p] = pair.a;
-    pairKinds[2 * p + 1] = pair.b;
+    pairKinds[2 * p] = wholeKind(pair.a, "pair kinds");
+    pairKinds[2 * p + 1] = wholeKind(pair.b, "pair kinds");
     cutoffs[p] = pair.cutoff;
   });
   const positions = input.positions instanceof Float64Array ? input.positions : Float64Array.from(input.positions);

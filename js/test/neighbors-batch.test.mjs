@@ -372,6 +372,39 @@ test("bad input throws a JS Error naming the problem", { skip }, () => {
   );
   assert.throws(
     () => neighborListBatch({ kinds, pbc: [true, true, true], pairs: [{ a: -1, b: 1, cutoff: 2 }], positions, cells }),
-    /non-negative/,
+    /whole numbers/,
   );
+});
+
+test("kinds and pair kinds must be whole numbers in int32 range", { skip }, () => {
+  const b = randomBatch(36, 6, 1, 6.0, 0.2, 2);
+  const base = { pbc: [true, true, true], pairs: [{ a: 0, b: 1, cutoff: 2 }], positions: b.positions, cells: b.cells };
+  for (const bad of [1.5, NaN, Infinity, -1, 2 ** 31]) {
+    assert.throws(
+      () => neighborListBatch({ ...base, kinds: [0, bad, 1, 0, 1, 0] }),
+      /whole numbers in \[0, 2\*\*31 - 1\]/,
+    );
+    assert.throws(
+      () => neighborListBatch({ ...base, kinds: b.kinds, pairs: [{ a: bad, b: 1, cutoff: 2 }] }),
+      /whole numbers/,
+    );
+  }
+});
+
+test("non-finite positions, a huge cutoff and a huge coordinate are JS Errors", { skip }, () => {
+  const b = randomBatch(37, 6, 1, 6.0, 0.2, 2);
+  const input = {
+    kinds: b.kinds,
+    pbc: [true, true, true],
+    pairs: [{ a: 0, b: 1, cutoff: 2 }],
+    positions: b.positions,
+    cells: b.cells,
+  };
+  const nan = Float64Array.from(b.positions);
+  nan[0] = NaN;
+  assert.throws(() => neighborListBatch({ ...input, positions: nan }), /must be finite/);
+  const far = Float64Array.from(b.positions);
+  far[1] = 1e300;
+  assert.throws(() => neighborListBatch({ ...input, positions: far }), /1e6 cells/);
+  assert.throws(() => neighborListBatch({ ...input, pairs: [{ a: 0, b: 1, cutoff: 1e4 }] }), /8 cell widths/);
 });
