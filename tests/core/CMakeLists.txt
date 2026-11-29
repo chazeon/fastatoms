@@ -15,7 +15,7 @@ if(FASTATOMS_WITH_LAMMPS)
     list(APPEND FASTATOMS_CORE_TESTS test_lammps)
 endif()
 if(FASTATOMS_WITH_NEIGHBORS)
-    list(APPEND FASTATOMS_CORE_TESTS test_neighbors)
+    list(APPEND FASTATOMS_CORE_TESTS test_neighbors test_neighbors_batch)
 endif()
 
 if(FASTATOMS_WITH_SYMMETRY)

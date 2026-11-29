@@ -62,6 +62,16 @@ export interface RawModule {
     full: boolean,
     quantities: string,
   ) => Partial<Record<NeighborKey, ArrayLike<number>>>;
+  /** Only present when the neighbour feature is compiled in. Typed arrays in, typed arrays out. */
+  neighborListBatch?: (
+    kinds: Int32Array,
+    pbc: boolean[],
+    pairKinds: Int32Array,
+    cutoffs: Float64Array,
+    positions: Float64Array,
+    cells: Float64Array,
+    nFrames: number,
+  ) => RawNeighborBatch;
   /** Always bound; true only when built with FASTATOMS_WITH_SYMMETRY. */
   hasSymmetry(): boolean;
   /** Only present when the symmetry feature is compiled in. */
@@ -81,6 +91,15 @@ export interface RawModule {
   ) => RawAtoms;
   findPrimitive?: (atoms: RawAtoms, symprec: number, angleTolerance: number, useLabels: boolean) => RawAtoms;
   niggliReduce?: (atoms: RawAtoms, symprec: number) => RawAtoms;
+}
+
+/** Batched pairs as embind returns them: see neighbor-batch in index.ts. */
+export interface RawNeighborBatch {
+  offsets: Uint32Array;
+  i: Int32Array;
+  j: Int32Array;
+  S: Int32Array;
+  d: Float64Array;
 }
 
 /** Raw symmetry dataset as embind returns it (camelCase fields). */

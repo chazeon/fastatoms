@@ -37,6 +37,7 @@
 #include "fastatoms/core/value.hpp"
 #include "fastatoms/io/format.hpp"
 #ifdef FASTATOMS_WITH_NEIGHBORS
+#  include "fastatoms/core/neighbor_batch.hpp"
 #  include "fastatoms/core/neighbor_list.hpp"
 #endif
 #ifdef FASTATOMS_WITH_SYMMETRY
@@ -454,6 +455,26 @@ val int32_copy(const std::int32_t* data, std::size_t n) {
     return out;
 }
 
+val uint32_copy(const std::uint32_t* data, std::size_t n) {
+    val out = val::global("Uint32Array").new_(n);
+    if (n > 0) {
+        out.call<void>("set", typed_memory_view(n, data));
+    }
+    return out;
+}
+
+/// Copies a typed array of `n` elements (the JS side checks the type and the
+/// length) into a vector with one call, not one call per element.
+template <typename T>
+std::vector<T> typed_copy_in(const val& arr, std::size_t n) {
+    std::vector<T> out(n);
+    if (n > 0) {
+        val dest = val(typed_memory_view(n, out.data()));
+        dest.call<void>("set", arr);
+    }
+    return out;
+}
+
 val string_list(const std::vector<std::string>& items) {
     val out = val::array();
     for (const auto& s : items) {
@@ -758,6 +779,49 @@ val neighbor_list_js(const fa::Atoms& atoms, double cutoff, bool full, const std
         return out;
     });
 }
+
+/// Batched neighbour pairs (fastatoms/core/neighbor_batch.hpp). `kinds` is an
+/// Int32Array of N, `pairKinds` an Int32Array of 2 per kind pair, `cutoffs` a
+/// Float64Array of one per kind pair, `positions` a Float64Array of
+/// n_frames * N * 3 and `cells` one of n_frames * 9. Returns
+/// { offsets (Uint32Array, n_frames + 1), i, j, S (3 per pair), d }.
+val neighbor_batch_js(const val& kinds, const val& pbc, const val& pair_kinds, const val& cutoffs,
+                      const val& positions, const val& cells, std::size_t n_frames) {
+    return guarded([&] {
+        const std::size_t n = js_length(kinds);
+        const std::size_t np = js_length(cutoffs);
+        if (js_length(pair_kinds) != 2 * np) {
+            throw std::invalid_argument("neighborListBatch: pairKinds must hold 2 entries per cutoff");
+        }
+        if (js_length(positions) != 3 * n * n_frames) {
+            throw std::invalid_argument("neighborListBatch: positions must hold n_frames * N * 3 values");
+        }
+        if (js_length(cells) != 9 * n_frames) {
+            throw std::invalid_argument("neighborListBatch: cells must hold n_frames * 9 values");
+        }
+        const auto kind_v = typed_copy_in<std::int32_t>(kinds, n);
+        const auto pair_v = typed_copy_in<std::int32_t>(pair_kinds, 2 * np);
+        const auto cutoff_v = typed_copy_in<double>(cutoffs, np);
+        const auto pos_v = typed_copy_in<double>(positions, 3 * n * n_frames);
+        const auto cell_v = typed_copy_in<double>(cells, 9 * n_frames);
+
+        std::vector<fa::KindPair> pairs(np);
+        for (std::size_t p = 0; p < np; ++p) {
+            pairs[p] = {pair_v[2 * p], pair_v[2 * p + 1], cutoff_v[p]};
+        }
+        const fa::NeighborBatch batch = fa::neighbor_pairs_batch(kind_v, pbc_from(pbc), pairs,
+                                                                 pos_v.data(), cell_v.data(), n_frames);
+        std::vector<std::uint32_t> offsets(batch.offsets.begin(), batch.offsets.end());
+        const std::size_t m = batch.size();
+        val out = val::object();
+        out.set("offsets", uint32_copy(offsets.data(), offsets.size()));
+        out.set("i", int32_copy(batch.i.data(), m));
+        out.set("j", int32_copy(batch.j.data(), m));
+        out.set("S", int32_copy(batch.S.data(), 3 * m));
+        out.set("d", float64_copy(batch.d.data(), m));
+        return out;
+    });
+}
 #endif
 
 // ---------------------------------------------------------------------------
@@ -894,6 +958,7 @@ EMSCRIPTEN_BINDINGS(fastatoms) {
     function("fromArrays", &from_arrays_js);
 #ifdef FASTATOMS_WITH_NEIGHBORS
     function("neighborList", &neighbor_list_js);
+    function("neighborListBatch", &neighbor_batch_js);
 #endif
     function("hasSymmetry", &has_symmetry_js);
 #ifdef FASTATOMS_WITH_SYMMETRY

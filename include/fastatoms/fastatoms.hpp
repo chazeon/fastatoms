@@ -36,6 +36,7 @@
 #include "fastatoms/core/cell.hpp"
 #include "fastatoms/core/constraint.hpp"
 #include "fastatoms/core/elements.hpp"
+#include "fastatoms/core/neighbor_batch.hpp"
 #include "fastatoms/core/neighbor_list.hpp"
 #include "fastatoms/core/units.hpp"
 #include "fastatoms/core/vec3.hpp"

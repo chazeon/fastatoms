@@ -1,0 +1,59 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+/// \file neighbor_batch.hpp
+/// \brief Neighbour pairs for a batch of frames, restricted to chosen kind pairs.
+///
+/// One set of atom kinds (an integer per atom, fixed across the batch) and a
+/// list of kind pairs, each with its own cutoff. For every frame the call
+/// returns the periodic images (i, j, S) with d = |r_j - r_i + S @ cell| below
+/// the cutoff of the kind pair they belong to, with the same D and d as
+/// neighbor_pairs (the same arithmetic).
+///
+/// Each unordered pair of atoms appears once. For a kind pair (a, b) with
+/// a != b the atom i has the kind a and j has the kind b, a being the smaller
+/// kind value. For a == b, i <= j, and an image with i == j is kept only when
+/// S is positive in the lexicographic order (so (i, i, S) and (i, i, -S) give
+/// one entry). Listing a kind pair twice, in either order, merges the two into
+/// one with the larger cutoff. Kind pairs that are not listed are never
+/// searched. The order of the pairs within a frame is unspecified.
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
+namespace fastatoms {
+
+/// A kind pair and its cutoff (Angstrom). Kinds are non-negative integers.
+struct KindPair {
+    std::int32_t a{0};
+    std::int32_t b{0};
+    double cutoff{0.0};
+};
+
+/// The pairs of a batch. Frame f owns pairs [offsets[f], offsets[f + 1]).
+struct NeighborBatch {
+    std::vector<std::size_t> offsets;  ///< n_frames + 1 entries, offsets[0] = 0
+    std::vector<std::int32_t> i;
+    std::vector<std::int32_t> j;
+    std::vector<std::int32_t> S;       ///< 3 per pair
+    std::vector<double> d;
+
+    [[nodiscard]] std::size_t size() const noexcept { return i.size(); }
+};
+
+/// \param kinds      one kind per atom (N entries).
+/// \param pbc        periodic flags; rows of the cell along periodic axes only.
+/// \param pairs      kind pairs with their cutoffs; may be empty.
+/// \param positions  n_frames * N * 3 Cartesian coordinates, frame-major, row-major.
+/// \param cells      n_frames * 9 cell matrices, frame-major, rows are lattice vectors.
+/// \throws std::invalid_argument for a negative kind, a cutoff that is not
+///         finite and positive, or a singular cell along a periodic axis.
+[[nodiscard]] NeighborBatch neighbor_pairs_batch(const std::vector<std::int32_t>& kinds,
+                                                 const std::array<bool, 3>& pbc,
+                                                 const std::vector<KindPair>& pairs,
+                                                 const double* positions, const double* cells,
+                                                 std::size_t n_frames);
+
+}  // namespace fastatoms

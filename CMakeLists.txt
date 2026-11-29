@@ -74,6 +74,7 @@ if(FASTATOMS_WITH_LAMMPS)
 endif()
 if(FASTATOMS_WITH_NEIGHBORS)
     list(APPEND FASTATOMS_SOURCES src/core/neighbor_list.cpp)
+    list(APPEND FASTATOMS_SOURCES src/core/neighbor_batch.cpp)
     list(APPEND FASTATOMS_FEATURE_DEFINES FASTATOMS_WITH_NEIGHBORS)
 endif()
 

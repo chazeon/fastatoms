@@ -67,6 +67,96 @@ export type NeighborResult<Q extends string> = {
   [K in NeighborKey as K extends CharsOf<Q> ? K : never]: NeighborArrays[K];
 };
 
+/** One kind pair of `neighborListBatch`, searched up to `cutoff` (Angstrom). */
+export interface KindPairCutoff {
+  /** Kinds of the two atoms, non-negative integers. `a` and `b` may be equal. */
+  a: number;
+  b: number;
+  cutoff: number;
+}
+
+export interface NeighborBatchInput {
+  /** Kind of each atom (N values), fixed across the batch. */
+  kinds: ArrayLike<number>;
+  /** Periodic flags along the three cell vectors. */
+  pbc: ArrayLike<boolean>;
+  /** Kind pairs to search, each with its own cutoff. Kinds not listed are never searched. */
+  pairs: readonly KindPairCutoff[];
+  /** Cartesian positions of every frame, frame-major: F * N * 3 values. */
+  positions: ArrayLike<number>;
+  /** Cell of every frame, row-major, rows are lattice vectors: F * 9 values. */
+  cells: ArrayLike<number>;
+}
+
+/**
+ * The pairs of a batch. Frame f holds entries `offsets[f]` to `offsets[f + 1]`
+ * (offsets has F + 1 values). Each unordered pair of atoms appears once: for a
+ * kind pair (a, b) with a < b, `i` has kind a and `j` has kind b; for a == b,
+ * `i <= j`, and a self image (i, i, S) is kept only when S is positive in the
+ * lexicographic order. Order within a frame is unspecified.
+ */
+export interface NeighborBatchResult {
+  offsets: Uint32Array;
+  i: Int32Array;
+  j: Int32Array;
+  /** Cell shifts, 3 per pair. */
+  S: Int32Array;
+  /** Distances, the same as `neighborList` gives for the pair. */
+  d: Float64Array;
+}
+
+/**
+ * Neighbour pairs of many frames at once, for a few kind pairs with their own
+ * cutoffs (the C++ `neighbor_pairs_batch`). Atoms keep their kinds across the
+ * trajectory, and each frame has its own positions and cell, so the call takes
+ * flat arrays and returns flat arrays: no `Atoms` per frame and one set of
+ * arrays per batch. The distances and the set of pairs match `neighborList`
+ * filtered to the listed kind pairs and cutoffs, frame by frame.
+ *
+ * @example
+ *   const batch = neighborListBatch({
+ *     kinds, pbc: [true, true, true],
+ *     pairs: [{ a: 0, b: 1, cutoff: 2.64 }, { a: 2, b: 1, cutoff: 2.64 }],
+ *     positions, cells,
+ *   });
+ *   const first = batch.offsets[0], last = batch.offsets[1];  // frame 0
+ */
+export function neighborListBatch(input: NeighborBatchInput): NeighborBatchResult {
+  const module = requireModule();
+  if (typeof module.neighborListBatch !== "function") {
+    throw new Error("neighborListBatch is not compiled into this build (FASTATOMS_WITH_NEIGHBORS=OFF)");
+  }
+  const n = input.kinds.length;
+  const frames = input.cells.length / 9;
+  if (!Number.isInteger(frames)) {
+    throw new Error("neighborListBatch: cells must hold 9 values per frame");
+  }
+  if (input.positions.length !== frames * n * 3) {
+    throw new Error(
+      `neighborListBatch: positions must hold ${frames} frames of ${n} atoms * 3 values, got ${input.positions.length}`,
+    );
+  }
+  for (const pair of input.pairs) {
+    if (!Number.isInteger(pair.a) || !Number.isInteger(pair.b) || pair.a < 0 || pair.b < 0) {
+      throw new Error("neighborListBatch: pair kinds must be non-negative integers");
+    }
+  }
+  const kinds = Int32Array.from(input.kinds);
+  const pairKinds = new Int32Array(2 * input.pairs.length);
+  const cutoffs = new Float64Array(input.pairs.length);
+  input.pairs.forEach((pair, p) => {
+    pairKinds[2 * p] = pair.a;
+    pairKinds[2 * p + 1] = pair.b;
+    cutoffs[p] = pair.cutoff;
+  });
+  const positions = input.positions instanceof Float64Array ? input.positions : Float64Array.from(input.positions);
+  const cells = input.cells instanceof Float64Array ? input.cells : Float64Array.from(input.cells);
+  const pbc = Array.from(input.pbc, (flag) => Boolean(flag));
+  return native(() =>
+    module.neighborListBatch?.(kinds, pbc, pairKinds, cutoffs, positions, cells, frames),
+  ) as NeighborBatchResult;
+}
+
 const KNOWN_QUANTITIES = new Set<string>(["i", "j", "S", "d", "D"]);
 
 /** Formats compiled into the loaded module, e.g. ["vasp", "xyz", "extxyz"]. */
