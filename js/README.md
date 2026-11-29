@@ -113,6 +113,7 @@ Dataset fields: `number`, `international`, `hall`, `hallNumber`, `choice`,
 | `write(atoms, { format, ...options })` | Returns the file contents as a string. |
 | `formats()`, `canWrite(format)` | What this build has. |
 | `neighborList(quantities, atoms, cutoff, { full? })` | Letters from `ijSdD`; only those keys come back. `full` defaults to `true`. |
+| `neighborListBatch({ kinds, pbc, pairs, positions, cells, skin? })` | Pairs of many frames for chosen kind pairs with their own cutoffs. Flat typed arrays in and out: `offsets` (F + 1), `i`, `j`, `S`, `d`, and `rebuilds`. `skin` (Å, default 0) reuses the search across frames. |
 | `hasNeighbors()` | Whether `neighborList` is compiled in. |
 | `Atoms.fromArrays({ symbols \| numbers, positions, cell?, pbc? })` | `cell` is 9 row-major numbers or three rows. `pbc` defaults to `false`, as in ASE. |
 | `io.read`, `io.write` | ASE-style, see above. |
