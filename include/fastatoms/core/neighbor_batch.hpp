@@ -46,7 +46,8 @@ struct NeighborBatch {
     std::vector<std::int32_t> j;
     std::vector<std::int32_t> S;       ///< 3 per pair
     std::vector<double> d;
-    std::size_t rebuilds{0};           ///< full searches run (every frame when skin is 0)
+    std::size_t rebuilds{0};           ///< full searches run (every frame when skin is 0, unless
+                                       ///< no atom has a listed kind: then none)
 
     [[nodiscard]] std::size_t size() const noexcept { return i.size(); }
 };
