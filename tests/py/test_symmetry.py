@@ -63,8 +63,9 @@ def _spglib_cell(atoms: fastatoms.Atoms) -> Any:
 
 def _wrapped_diff(a: Any, b: Any) -> np.ndarray:
     """Coordinate differences modulo one lattice vector, so 0.0 and 1.0 agree."""
-    d = np.asarray(a, dtype=float) - np.asarray(b, dtype=float)
-    return np.abs(d - np.round(d))
+    d: np.ndarray = np.asarray(a, dtype=float) - np.asarray(b, dtype=float)
+    out: np.ndarray = np.abs(d - np.round(d))
+    return out
 
 
 def _ops_as_sets(ours: Any, ref: Any) -> None:

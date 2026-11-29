@@ -89,9 +89,11 @@ def gemmy_extxyz_small(limit: int = 1_000_000) -> list[Path]:
     return sorted(p for p in (GEMMY_DIR / "examples").glob("*/*.extxyz") if p.stat().st_size < limit)
 
 
-def random_triclinic_cell(rng: np.random.Generator, length: Any = (4.0, 8.0), skew: Any = 0.9) -> np.ndarray:
+def random_triclinic_cell(
+    rng: np.random.Generator, length: tuple[float, float] = (4.0, 8.0), skew: float = 0.9
+) -> np.ndarray:
     """A right-handed, strongly sheared lower-triangular cell (rows = lattice vectors)."""
-    lengths = rng.uniform(*length, size=3)
+    lengths = rng.uniform(length[0], length[1], size=3)
     cell = np.zeros((3, 3))
     cell[0, 0] = lengths[0]
     cell[1, 0] = rng.uniform(-skew, skew) * lengths[0]

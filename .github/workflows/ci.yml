@@ -6,7 +6,14 @@
 name: ci
 
 on:
+  # push is limited to the branches that matter, so feature branches with an
+  # open PR are not built twice (once for the push, once for the PR). Add a
+  # branch here to get CI on push before it has a PR.
   push:
+    branches:
+      - main
+      - wasm-core
+      - gemmy-fix-**
   pull_request:
   workflow_dispatch:
   schedule:
@@ -70,8 +77,7 @@ jobs:
         run: scripts/check-python.sh
 
       - name: ASE I/O compatibility (read, write, both)
-        # run.sh with no mode argument swallows failures (`|| true`), so each
-        # mode runs on its own here and a failing mode fails the job.
+        # run.sh with no mode argument masks failures with `|| true`; each mode is its own step.
         run: |
           tests/ase_compat/run.sh read
           tests/ase_compat/run.sh write
