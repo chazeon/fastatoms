@@ -62,6 +62,26 @@ def test_mixed_pbc(pbc: Any) -> None:
     check_against_references(atoms, cutoff=4.0)
 
 
+@pytest.mark.parametrize("pbc", [(True, True, False), (True, False, False)])
+def test_mixed_pbc_atoms_spread_far_along_the_open_axes(pbc: Any) -> None:
+    # Slab or rod with atoms in small clusters hundreds of angstrom outside the
+    # cell along the open axes (a molecule that has drifted off a slab). The
+    # clusters have pairs inside them and none between them.
+    rng = np.random.default_rng(3100)
+    cell = np.diag([8.0, 8.0, 30.0])
+    bases = (-450.0, 0.0, 600.0)
+    positions = np.empty((12, 3))
+    for a in range(12):
+        for k in range(3):
+            if pbc[k]:
+                positions[a, k] = rng.uniform(0.0, cell[k, k])
+            else:
+                positions[a, k] = bases[a % 3] + rng.uniform(0.0, 2.5)
+    atoms = fastatoms.Atoms(numbers=[26] * 12, positions=positions, cell=cell, pbc=pbc)
+    assert len(fastatoms.neighbor_list("ijSd", atoms, 3.0)[0]) > 0
+    check_against_references(atoms, cutoff=3.0)
+
+
 def test_molecule_no_pbc_zero_cell() -> None:
     rng = np.random.default_rng(4000)
     positions = rng.uniform(-3.0, 3.0, size=(20, 3))

@@ -41,22 +41,33 @@ struct VesinList {
     ~VesinList() { vesin_free(&list); }
 };
 
-/// The box handed to vesin. Periodic rows are the cell's own vectors. Each
-/// non-periodic row is replaced by a vector orthogonal to the periodic ones,
-/// with length (extent + cutoff) of the bounding box along that axis, so that
-/// any cell, including a zero one for a molecule, gives a well-formed box.
-/// Shifts along non-periodic axes are always zero, so these rows never enter
-/// the result.
-[[nodiscard]] Mat3 vesin_box(const double* positions, std::size_t n, const Mat3& cell,
-                             const std::array<bool, 3>& pbc, double cutoff) {
-    std::array<double, 3> lo{positions[0], positions[1], positions[2]};
-    std::array<double, 3> hi = lo;
-    for (std::size_t i = 1; i < n; ++i) {
-        for (std::size_t k = 0; k < 3; ++k) {
-            lo[k] = std::min(lo[k], positions[3 * i + k]);
-            hi[k] = std::max(hi[k], positions[3 * i + k]);
-        }
-    }
+/// The box and periodicity handed to vesin.
+struct VesinBox {
+    Mat3 box;
+    std::array<bool, 3> periodic;
+};
+
+/// The box handed to vesin. Periodic rows are the cell's own vectors.
+///
+/// With no periodic axis, each non-periodic row is an orthogonal vector with
+/// length (extent + cutoff) of the bounding box along that axis, and vesin is
+/// told that no axis is periodic; this gives a well-formed box for any cell,
+/// including a zero one for a molecule.
+///
+/// With mixed periodicity, vesin is told that every axis is periodic. Each
+/// non-periodic row is a unit vector orthogonal to the periodic rows, scaled to
+/// the extent of the atoms along it plus twice the cutoff. Periodic rows have
+/// no component along it, so an image shifted along such a row sits at least
+/// 2 * cutoff further from the other atom than the atoms are apart, and vesin
+/// never reports it. The results are the same as for a non-periodic axis,
+/// but vesin's cell list is not expanded over the whole length of that axis
+/// (which costs O(cells^2) and reaches seconds for a few atoms spread over
+/// a vacuum of a few thousand angstrom).
+///
+/// Shifts along non-periodic axes are zero in the result, so these rows never
+/// enter it.
+[[nodiscard]] VesinBox vesin_box(const double* positions, std::size_t n, const Mat3& cell,
+                                 const std::array<bool, 3>& pbc, double cutoff) {
     std::array<Vec3, 3> out{cell.row(0), cell.row(1), cell.row(2)};
 
     std::vector<std::size_t> periodic;
@@ -65,7 +76,7 @@ struct VesinList {
         (pbc[k] ? periodic : free_axes).push_back(k);
     }
     if (free_axes.empty()) {
-        return cell;
+        return {cell, pbc};
     }
 
     std::array<Vec3, 3> replacement{};
@@ -93,12 +104,38 @@ struct VesinList {
         replacement = {normal, normal, normal};
     }
 
+    if (periodic.empty()) {
+        std::array<double, 3> lo{positions[0], positions[1], positions[2]};
+        std::array<double, 3> hi = lo;
+        for (std::size_t i = 1; i < n; ++i) {
+            for (std::size_t k = 0; k < 3; ++k) {
+                lo[k] = std::min(lo[k], positions[3 * i + k]);
+                hi[k] = std::max(hi[k], positions[3 * i + k]);
+            }
+        }
+        for (std::size_t f = 0; f < free_axes.size(); ++f) {
+            const std::size_t k = free_axes[f];
+            const double length = (hi[k] - lo[k]) + cutoff;
+            out[k] = replacement[f] * length;
+        }
+        return {Mat3::from_rows(out[0], out[1], out[2]), {false, false, false}};
+    }
+
     for (std::size_t f = 0; f < free_axes.size(); ++f) {
         const std::size_t k = free_axes[f];
-        const double length = (hi[k] - lo[k]) + cutoff;
-        out[k] = replacement[f] * length;
+        const Vec3& dir = replacement[f];
+        double proj_lo = 0.0;
+        double proj_hi = 0.0;
+        for (std::size_t i = 0; i < n; ++i) {
+            const Vec3 r{positions[3 * i], positions[3 * i + 1], positions[3 * i + 2]};
+            const double p = dot(dir, r);
+            proj_lo = (i == 0) ? p : std::min(proj_lo, p);
+            proj_hi = (i == 0) ? p : std::max(proj_hi, p);
+        }
+        const double length = (proj_hi - proj_lo) + 2.0 * cutoff;
+        out[k] = dir * length;
     }
-    return Mat3::from_rows(out[0], out[1], out[2]);
+    return {Mat3::from_rows(out[0], out[1], out[2]), {true, true, true}};
 }
 
 /// vesin is asked for a slightly larger cutoff than the requested one. The
@@ -294,14 +331,15 @@ NeighborPairs neighbor_pairs(const double* positions, std::size_t n, const Mat3&
         search_cell = cell * scale;
     }
 
-    const Mat3 box = vesin_box(search_positions, n, search_cell, pbc, search);
+    const VesinBox search_box = vesin_box(search_positions, n, search_cell, pbc, search);
     double box_c[3][3];
     for (std::size_t r = 0; r < 3; ++r) {
         for (std::size_t c = 0; c < 3; ++c) {
-            box_c[r][c] = box(r, c);
+            box_c[r][c] = search_box.box(r, c);
         }
     }
-    const bool periodic_c[3] = {pbc[0], pbc[1], pbc[2]};
+    const bool periodic_c[3] = {search_box.periodic[0], search_box.periodic[1],
+                                search_box.periodic[2]};
 
     VesinOptions vopts{};
     vopts.cutoff = search;
