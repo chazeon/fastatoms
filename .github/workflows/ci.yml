@@ -104,7 +104,14 @@ jobs:
         run: scripts/ci-annotate.sh "$RUNNER_TEMP/build.log" "Build C++"
 
       - name: ctest (default fuzz seeds)
-        run: ctest --test-dir build/cpp --output-on-failure -j "$(nproc)"
+        id: ctest
+        run: |
+          set -o pipefail
+          ctest --test-dir build/cpp --output-on-failure -j "$(nproc)" 2>&1 | tee "$RUNNER_TEMP/ctest.log"
+
+      - name: Annotate ctest failure
+        if: ${{ failure() && steps.ctest.outcome == 'failure' }}
+        run: scripts/ci-annotate.sh "$RUNNER_TEMP/ctest.log" "ctest"
 
       - uses: astral-sh/setup-uv@v10.4.0  # no moving v10 tag upstream; pin the release
         with:
@@ -198,7 +205,14 @@ jobs:
         run: scripts/ci-annotate.sh "$RUNNER_TEMP/build.log" "Build C++"
 
       - name: ctest (default fuzz seeds)
-        run: ctest --test-dir build/cpp --output-on-failure -j "$(sysctl -n hw.ncpu)"
+        id: ctest
+        run: |
+          set -o pipefail
+          ctest --test-dir build/cpp --output-on-failure -j "$(sysctl -n hw.ncpu)" 2>&1 | tee "$RUNNER_TEMP/ctest.log"
+
+      - name: Annotate ctest failure
+        if: ${{ failure() && steps.ctest.outcome == 'failure' }}
+        run: scripts/ci-annotate.sh "$RUNNER_TEMP/ctest.log" "ctest"
 
       - uses: astral-sh/setup-uv@v10.4.0  # no moving v10 tag upstream; pin the release
         with:

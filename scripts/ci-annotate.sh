@@ -32,7 +32,7 @@ extract_errors() {
     awk '
         /^In file included from / { inc = inc $0 "\n"; next }
         inc != "" && /^ +from / { inc = inc $0 "\n"; next }
-        /error|Error|undefined reference|fatal/ {
+        /error|Error|undefined reference|fatal|FAIL|Failed|\*\*\*Exception/ {
             printf "%s", inc; inc = ""
             print; want = 1; next
         }
