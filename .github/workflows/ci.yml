@@ -139,7 +139,14 @@ jobs:
         run: scripts/ci-annotate.sh "$RUNNER_TEMP/uv.log" "uv sync"
 
       - name: Python gate (ruff, mypy --strict, pytest)
-        run: scripts/check-python.sh
+        id: python
+        run: |
+          set -o pipefail
+          scripts/check-python.sh 2>&1 | tee "$RUNNER_TEMP/python.log"
+
+      - name: Annotate Python gate failure
+        if: ${{ failure() && steps.python.outcome == 'failure' }}
+        run: scripts/ci-annotate.sh "$RUNNER_TEMP/python.log" "Python gate"
 
       - name: ASE I/O compatibility (read, write, both)
         # run.sh with no mode argument masks failures with `|| true`; each mode is its own step.
@@ -307,8 +314,15 @@ jobs:
           bash scripts/build-wasm.sh --full --test  # --test: the scanner's test format for npm test
 
       - name: npm run check
+        id: check
         working-directory: js
-        run: npm run check
+        run: |
+          set -o pipefail
+          npm run check 2>&1 | tee "$RUNNER_TEMP/npm-check.log"
+
+      - name: Annotate npm run check failure
+        if: ${{ failure() && steps.check.outcome == 'failure' }}
+        run: scripts/ci-annotate.sh "$RUNNER_TEMP/npm-check.log" "npm run check"
 
       - name: npm test
         working-directory: js

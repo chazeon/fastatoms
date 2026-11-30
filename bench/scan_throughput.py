@@ -12,8 +12,8 @@ parameters, and a cached file is reused only when they match.
 Measurement, per format:
     whole   one push of the whole file, mmap'd. The binding should take the buffer without a copy; if it does not,
             the row says so and times the copy too.
-    chunk   pushes of --chunk-mb (default 4), the unconsumed tail carried into the next push, as a streaming caller does
-Each mode is timed around push() and end() only. Reads and the tail copy of chunk mode are inside the chunk timing.
+    chunk   pushes of --chunk-mb (default 4), each piece pushed once: the Scanner holds the unconsumed tail
+Each mode is timed around push() and end() only. Reads of chunk mode are inside the chunk timing.
 
 Usage (run under memcap.sh; the Python runs are capped at 2000 MB):
     python bench/scan_throughput.py --formats lammps-dump,extxyz            # the real run, after the machines exist
@@ -38,9 +38,7 @@ from time import perf_counter
 from typing import Any, BinaryIO
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "tests" / "py"))  # scan_oracle_cli: the binding lookup and the cursor offset
-
-from scan_oracle_cli import cursor_offset  # noqa: E402
+sys.path.insert(0, str(ROOT / "tests" / "py"))  # scan_oracle_cli: the binding lookup (imported when the rows run)
 
 DEFAULT_DATA_DIR = Path("/Volumes/Matee/Users/chazeon/Projects/fastatoms-scratch/bench-data")
 GENERATOR = 1  # bump when the generated text changes: cached files of another generator are rewritten
@@ -175,8 +173,9 @@ def measure_whole(api: Any, path: Path, fmt: str) -> dict[str, Any]:
 
 
 def measure_chunks(api: Any, path: Path, fmt: str, chunk_bytes: int) -> dict[str, Any]:
+    """Pushes of chunk_bytes, each piece once: the Scanner holds the unconsumed tail itself (it is a Stream)."""
     scanner = api.Scanner(format=fmt, cursor=None, name=path.name)
-    frames, pending = 0, b""
+    frames = 0
     total = 0
     with open(path, "rb") as fh:
         t0 = perf_counter()
@@ -184,11 +183,7 @@ def measure_chunks(api: Any, path: Path, fmt: str, chunk_bytes: int) -> dict[str
             piece = fh.read(chunk_bytes)
             final = not piece
             total += len(piece)
-            buf = pending + piece
-            base = cursor_offset(scanner)
-            refs = scanner.push(buf, final)
-            frames += len(refs)
-            pending = buf[cursor_offset(scanner) - base :]
+            frames += len(scanner.push(piece, final))
             if final:
                 break
         scanner.end()
@@ -220,7 +215,7 @@ def table(rows: list[dict[str, Any]]) -> str:
             )
             continue
         mib = row["bytes"] / MIB
-        mbs = mib / row["seconds"] if row["seconds"] > 0 else float("inf")
+        mbs = row["bytes"] / 1e6 / row["seconds"] if row["seconds"] > 0 else float("inf")  # MB = 1e6 bytes
         note = "bytes copy (binding takes no buffer)" if row.get("copied") else ""
         lines.append(
             f"{row['impl']:<8} {row['format']:<12} {row['mode']:<18} {mib:>9.1f} {row['seconds']:>9.3f} "

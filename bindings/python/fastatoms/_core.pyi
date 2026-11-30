@@ -234,3 +234,15 @@ class scan:
             ...
         @property
         def cursor(self) -> bytes: ...
+
+    @staticmethod
+    def sniff(data: bytes | memoryview | Any, final: bool) -> str:
+        """The layout of the input from its first bytes: "lammps-dump", "extxyz" or "xdatcar"; "none"
+        when it is not a multi-frame layout; "undecided" when more bytes are needed (only with final=False).
+        A BOM is skipped."""
+        ...
+    @staticmethod
+    def frame_text(data: bytes | memoryview | Any, ref: Sequence[float] | NDArray[Any], format: str) -> str:
+        """The canonical text of one frame: ``ref`` is a row of a Scanner.push result, ``data`` the whole
+        input, ``format`` the layout name ("lammps-dump", "extxyz" or "xdatcar")."""
+        ...

@@ -333,7 +333,8 @@ test("sniff names the layout from the first bytes", () => {
 });
 
 test("frameText gives the canonical text of a dump frame", () => {
-  const text = "ITEM: TIMESTEP\n4\nITEM: NUMBER OF ATOMS\n1\nITEM: BOX BOUNDS pp pp pp\n0 4\n0 4\n0 4\nITEM: ATOMS id x y z\n1 0 0 0\n";
+  const text =
+    "ITEM: TIMESTEP\n4\nITEM: NUMBER OF ATOMS\n1\nITEM: BOX BOUNDS pp pp pp\n0 4\n0 4\n0 4\nITEM: ATOMS id x y z\n1 0 0 0\n";
   const data = bytes(text);
   const [ref] = new Scanner("lammps-dump").push(data, true);
   assert.equal(frameText(data, ref, "lammps-dump"), text);
