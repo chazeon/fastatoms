@@ -764,10 +764,8 @@ public:
 
 /// Decodes UTF-8 as the WHATWG decoder does: each invalid sequence (its maximal
 /// subpart) is one U+FFFD (decided 23).
-std::string decode_utf8(std::string_view s) {
+void decode_utf8_into(std::string& out, std::string_view s) {
     constexpr std::string_view kReplacement = "\xEF\xBF\xBD";
-    std::string out;
-    out.reserve(s.size());
     std::size_t i = 0;
     while (i < s.size()) {
         const auto c = static_cast<unsigned char>(s[i]);
@@ -817,22 +815,27 @@ std::string decode_utf8(std::string_view s) {
             i = j;
         }
     }
-    return out;
 }
 
 /// The canonical text of some lines: each kept line as its decoded content and
-/// one LF. A blank line is dropped unless `keep` names its index.
+/// one LF, appended to `out` (no string per line). A blank line is dropped unless
+/// `keep` names its index.
 template <typename Keep>
-std::string frame_lines(std::string_view text, Keep keep) {
+void frame_lines_into(std::string& out, std::string_view text, Keep keep) {
     const util::LineIndex lines(text, util::LineRule::scan, true);
-    std::string out;
     for (std::size_t i = 0; i < lines.size(); ++i) {
         const std::string_view content = lines[i];
         if (keep(i) || field_count(content) != 0) {
-            out += decode_utf8(content);
+            decode_utf8_into(out, content);
             out.push_back('\n');
         }
     }
+}
+
+template <typename Keep>
+std::string frame_lines(std::string_view text, Keep keep) {
+    std::string out;
+    frame_lines_into(out, text, keep);
     return out;
 }
 
@@ -1828,8 +1831,12 @@ std::string frame_text(std::string_view bytes, const FrameRef& ref, std::string_
             }
             const std::string_view header = bytes.substr(h.start, h.end - h.start);
             const std::string_view body = bytes.substr(body_at, ref.span.end - body_at);
-            return detail::frame_lines(header, [](std::size_t) { return true; }) +
-                   detail::frame_lines(body, [](std::size_t) { return false; });
+            // The header keeps its title (line 0) even when blank; its other blank lines
+            // are dropped, as the spec's canonical text has it.
+            std::string out;
+            detail::frame_lines_into(out, header, [](std::size_t index) { return index == 0; });
+            detail::frame_lines_into(out, body, [](std::size_t) { return false; });
+            return out;
         }
     }
     throw FormatError("scan: frame_text: unknown layout");

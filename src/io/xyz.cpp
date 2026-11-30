@@ -1132,6 +1132,14 @@ Mat3 read_vec_lines(const LineIndex& lines, std::size_t first, std::size_t count
     return Mat3(rows[0], rows[1], rows[2], rows[3], rows[4], rows[5], rows[6], rows[7], rows[8]);
 }
 
+/// Marks the last kept frame of a file whose trailing frame was cut and dropped
+/// (info["truncated"], as the dump and XDATCAR readers do).
+void mark_truncated(Atoms& atoms) {
+    Value::Map info = atoms.info().as_map();
+    info.emplace_back("truncated", Value(true));
+    atoms.set_info(Value(std::move(info)));
+}
+
 /// Parses one frame. `lines` holds the frame's lines from its atom count line
 /// (index 0), as the scanner's span gives them: the count, the comment line, the
 /// atom rows (blank lines are skipped, they are not rows), up to three VEC lines
@@ -1864,7 +1872,12 @@ Atoms read_xyz_ref(std::string_view text, const scan::FrameRef& ref,
 
 Atoms read_xyz_at(std::string_view text, const XyzReadOptions& options, std::int64_t index) {
     const Framing framed = scan_frames(text, "extxyz", "xyz: ");
-    return read_xyz_ref(text, framed.refs[resolve_index(framed.refs.size(), index)], options);
+    const std::size_t k = resolve_index(framed.refs.size(), index);
+    Atoms atoms = read_xyz_ref(text, framed.refs[k], options);
+    if (framed.dropped_tail && k + 1 == framed.refs.size()) {
+        mark_truncated(atoms);
+    }
+    return atoms;
 }
 
 }  // namespace detail
@@ -1875,6 +1888,10 @@ std::vector<Atoms> read_xyz(std::string_view text, const XyzReadOptions& options
     frames.reserve(framed.refs.size());
     for (const scan::FrameRef& ref : framed.refs) {
         frames.push_back(detail::read_xyz_ref(text, ref, options));
+    }
+    // A file that ends in a cut frame is flagged on its last kept frame (as dump and XDATCAR).
+    if (framed.dropped_tail && !frames.empty()) {
+        mark_truncated(frames.back());
     }
     return frames;
 }

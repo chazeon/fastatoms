@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "fastatoms/io/format.hpp"
@@ -1047,6 +1048,133 @@ FA_TEST(scan_frame_text_refuses_a_span_past_the_input) {
         bad.span.end = text.size() + 1;
         FA_CHECK_THROWS(frame_text(text, bad, "lammps-dump"), FormatError);
     }
+}
+
+// ---------------------------------------------------------------------------
+// Canonical text: the blank lines of an XDATCAR header are dropped, except the
+// title (line 0), which is kept even when blank (the spec's canonical text).
+// ---------------------------------------------------------------------------
+
+FA_TEST(scan_frame_text_drops_blank_xdatcar_header_lines_but_keeps_the_title) {
+    // A blank species line at h+5 (VASP 4 shape after the drop), a blank title.
+    const std::pair<std::string, std::string> cases[] = {
+        {"\n1\n4 0 0\n0 4 0\n0 0 4\n\n0\nDirect configuration=\n",
+         "\n1\n4 0 0\n0 4 0\n0 0 4\n0\nDirect configuration=\n"},
+        {"t\n1\n4 0 0\n0 4 0\n0 0 4\n\n1\nDirect configuration=\n0.5 0.5 0.5\n",
+         "t\n1\n4 0 0\n0 4 0\n0 0 4\n1\nDirect configuration=\n0.5 0.5 0.5\n"},
+        {"\n1\n4 0 0\n0 4 0\n0 0 4\n\n1\nDirect configuration=\n0.5 0.5 0.5\n",
+         "\n1\n4 0 0\n0 4 0\n0 0 4\n1\nDirect configuration=\n0.5 0.5 0.5\n"},
+        // The owner's sample without its final LF: the only frame is read (T1), and its
+        // canonical text still ends in one LF.
+        {"\n1\n4 0 0\n0 4 0\n0 0 4\n\n0\nDirect configuration=",
+         "\n1\n4 0 0\n0 4 0\n0 0 4\n0\nDirect configuration=\n"},
+    };
+    for (const auto& [input, canonical] : cases) {
+        std::vector<FrameRef> refs;
+        ScanError err;
+        Scanner scanner("xdatcar");
+        FA_CHECK(scanner.push(input, true, refs, err));
+        FA_CHECK(refs.size() == 1);
+        if (refs.size() == 1) {
+            FA_CHECK(frame_text(input, refs[0], "xdatcar") == canonical);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Window edges (ported from the audit's dt.cpp): the refs of a split input equal
+// the refs of one push, with the splits on the 64 KiB window edges.
+// ---------------------------------------------------------------------------
+
+namespace {
+
+struct Run {
+    std::vector<FrameRef> refs;
+    bool ok{true};
+    ScanError err{};
+    ScanEnd end{};
+};
+
+/// Feeds `input` to a scanner of `format` in pushes that end at `cuts`, the last push
+/// final. Each push starts at the cursor's offset, so held bytes are fed again.
+Run run_pieces(const char* format, const std::string& input, const std::vector<std::size_t>& cuts) {
+    Run out;
+    Scanner scanner(format);
+    std::vector<std::size_t> ends = cuts;
+    ends.push_back(input.size());
+    for (std::size_t j = 0; j < ends.size(); ++j) {
+        const auto from = static_cast<std::size_t>(scanner.cursor().offset);
+        const std::string_view chunk = std::string_view(input).substr(from, ends[j] - from);
+        if (!scanner.push(chunk, j + 1 == ends.size(), out.refs, out.err)) {
+            out.ok = false;
+            return out;
+        }
+    }
+    out.end = scanner.end();
+    return out;
+}
+
+bool same_run(const Run& a, const Run& b) {
+    return a.ok == b.ok && a.refs == b.refs && a.err == b.err && a.end == b.end;
+}
+
+}  // namespace
+
+FA_TEST(scan_cr_then_lf_split_across_the_64k_window_edge) {
+    // "1\n", then a comment of 65533 bytes, then CR at byte 65535 and LF at 65536.
+    const std::string text = "1\n" + std::string(65533, 'c') + "\r\n" + "Fe 0 0 0\n";
+    const Run whole = run_pieces("extxyz", text, {});
+    FA_CHECK(whole.ok);
+    FA_CHECK(whole.refs.size() == 1);
+    for (const std::vector<std::size_t>& cuts : {std::vector<std::size_t>{65535},
+                                                 std::vector<std::size_t>{65536},
+                                                 std::vector<std::size_t>{65537}}) {
+        FA_CHECK(same_run(run_pieces("extxyz", text, cuts), whole));
+    }
+}
+
+FA_TEST(scan_cr_only_and_crlf_over_64k_equal_split_pushes) {
+    std::string cr;
+    std::string crlf;
+    for (int f = 0; f < 5000; ++f) {
+        cr += "2\rc\rFe 0 0 0\rO 1 1 1\r";
+        crlf += "2\r\nc\r\nFe 0 0 0\r\nO 1 1 1\r\n";
+    }
+    for (const std::string* text : {&cr, &crlf}) {
+        const Run whole = run_pieces("extxyz", *text, {});
+        FA_CHECK(whole.ok);
+        FA_CHECK(whole.refs.size() == 5000);
+        FA_CHECK(same_run(run_pieces("extxyz", *text, {65535, 65536, 65537}), whole));
+        FA_CHECK(same_run(run_pieces("extxyz", *text, {65536, text->size() - 5}), whole));
+    }
+}
+
+FA_TEST(scan_xdatcar_header_spanning_a_window_edge_equals_split_pushes) {
+    // The title is long, so the header's scale, lattice and counts lines cross 65536.
+    const std::string text = std::string(65520, 'T') + "\n1.0\n 4 0 0\n 0 4 0\n 0 0 4\nFe O\n1 1\n" +
+                             "Direct configuration=     1\n0.1 0.5 0.5\n0.5 0.5 0.5\n";
+    const Run whole = run_pieces("xdatcar", text, {});
+    FA_CHECK(whole.ok);
+    FA_CHECK(whole.refs.size() == 1);
+    for (const std::vector<std::size_t>& cuts : {std::vector<std::size_t>{65536},
+                                                 std::vector<std::size_t>{65530},
+                                                 std::vector<std::size_t>{65537}}) {
+        FA_CHECK(same_run(run_pieces("xdatcar", text, cuts), whole));
+    }
+}
+
+FA_TEST(scan_error_in_a_later_window_equals_split_pushes) {
+    // Frames of 14 bytes until past 131072 bytes; the bad frame is the last one.
+    std::string text;
+    for (int f = 0; f < 12000; ++f) {
+        text += "1\nc\nFe 0 0 0\n";
+    }
+    text += "2\nc\nFe 0 0 0\n1\nc\nO 1 1 1\n";
+    const Run whole = run_pieces("extxyz", text, {});
+    FA_CHECK(!whole.ok);
+    FA_CHECK(whole.err.frame == 12001);
+    FA_CHECK(same_run(run_pieces("extxyz", text, {65536, 131072}), whole));
+    FA_CHECK(same_run(run_pieces("extxyz", text, {131071, text.size() - 3}), whole));
 }
 
 FA_TEST_MAIN()

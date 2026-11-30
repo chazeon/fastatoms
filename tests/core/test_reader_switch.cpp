@@ -17,10 +17,13 @@
 #include "fastatoms/io/scan.hpp"
 #include "fastatoms/io/vasp.hpp"
 #include "fastatoms/io/xyz.hpp"
+#include "fastatoms/util/text.hpp"
 #include "testing.hpp"
 
+using fastatoms::Atoms;
 using fastatoms::Value;
 using fastatoms::io::FormatError;
+namespace util = fastatoms::util;
 using namespace fastatoms::io;
 
 namespace {
@@ -323,6 +326,111 @@ FA_TEST(read_one_frame_parses_only_that_frame) {
     const std::string xd = xdatcar_one("Direct configuration=     1") +
                            xdatcar_one("Direct configuration=     2");
     FA_CHECK(read(xd, "xdatcar", index_options(0)).size() == 1);
+}
+
+// The file's last newline removed (the file's last line is cut).
+std::string without_final_lf(std::string text) {
+    if (!text.empty() && text.back() == '\n') {
+        text.pop_back();
+    }
+    return text;
+}
+
+std::string repo_data(const char* relative) {
+    return util::read_text_file(std::string(FASTATOMS_TEST_DATA) + "/" + relative);
+}
+
+// A multi-frame file missing only its final newline drops its last frame (T1), and that
+// is always flagged: info["truncated"] on the last kept frame, for all three formats.
+FA_TEST(truncated_last_frame_is_always_flagged_for_all_three_layouts) {
+    struct Case {
+        const char* file;
+        const char* format;
+        Value options;
+    };
+    const Case cases[] = {
+        {"xyz/multi.xyz", "extxyz", Value()},
+        {"vasp/XDATCAR_fixed", "xdatcar", Value()},
+        {"lammps/orthogonal_scaled.lammpstrj", "lammps-dump", Value()},
+    };
+    for (const Case& c : cases) {
+        const std::string full = repo_data(c.file);
+        const auto whole = read_all(full, c.format, c.options);
+        FA_CHECK(whole.size() >= 2);
+        if (whole.size() < 2) {
+            continue;
+        }
+        FA_CHECK(whole.back().info().find("truncated") == nullptr);
+
+        const std::string cut = without_final_lf(full);
+        const auto kept = read_all(cut, c.format, c.options);
+        FA_CHECK(kept.size() == whole.size() - 1);
+        if (kept.size() + 1 == whole.size()) {
+            FA_CHECK(kept.back().info().find("truncated") != nullptr);
+            // Frame k of the cut file is the same frame as in the whole file.
+            FA_CHECK(kept.back().size() == whole[kept.size() - 1].size());
+        }
+        // read() with the default index names the last kept frame, flagged too.
+        const Atoms last = read(cut, c.format, c.options);
+        FA_CHECK(last.info().find("truncated") != nullptr);
+    }
+}
+
+// Item 4 (audit finding 3): XDATCAR header errors name file lines, not lines of the
+// header's own text or of the frame.
+FA_TEST(xdatcar_header_errors_name_file_lines) {
+    // Frame 1 (fixed header, one atom, lines 1-9). Frame 2 has its own header at line 10.
+    const std::string frame1 =
+        "title\n1.0\n 4 0 0\n 0 4 0\n 0 0 4\nFe\n1\nDirect configuration=     1\n0.25 0.25 0.25\n";
+    const std::string frame2 = "t2\n1.0\n 4 0 0\n 0 4 0\n 0 0 4\nQq\n1\nDirect configuration=     2\n"
+                               "0.5 0.5 0.5\n";
+    // Species Qq is on line 15 of the file (10 + 5).
+    FA_CHECK(error_text([&] { (void)read_all(frame1 + frame2, "xdatcar"); }).find("line 15:") !=
+             std::string::npos);
+    // The same frame with the scale 0.0 is on line 11 (10 + 1).
+    std::string scale = frame1 + frame2;
+    scale.replace(scale.find("t2\n1.0\n"), 7, "t2\n0.0\n");
+    FA_CHECK(error_text([&] { (void)read_all(scale, "xdatcar"); }).find("line 11:") !=
+             std::string::npos);
+    // Leading blank lines move the file lines: the title is line 3, so its species Qq is line 8.
+    std::string leading = frame1;
+    leading.replace(leading.find("Fe\n"), 3, "Qq\n");
+    FA_CHECK(error_text([&] { (void)read_all("\n\n" + leading, "xdatcar"); }).find("line 8:") !=
+             std::string::npos);
+    // VASP 4 header with no species line: the error is on the title line, file-absolute.
+    const std::string vasp4 =
+        "\n\nQq\n1.0\n 4 0 0\n 0 4 0\n 0 0 4\n1\nDirect configuration=     1\n0.25 0.25 0.25\n";
+    FA_CHECK(error_text([&] { (void)read_all(vasp4, "xdatcar"); }).find(
+                 "vasp: line 3: VASP 4 file without a species line") != std::string::npos);
+}
+
+// Item 5 (audit finding 4): framing errors name the line that decided them.
+FA_TEST(framing_errors_name_the_deciding_line) {
+    // Frame 2 declares two atoms, has one, and the bare integer on line 7 ends it.
+    const std::string extxyz = "1\nc\nFe 0 0 0\n2\nc\nFe 0 0 0\n1\nc\nO 1 1 1\n";
+    FA_CHECK(error_text([&] { (void)read_all(extxyz, "extxyz"); }).find(
+                 "xyz: line 7: frame 2 is cut short, but only the last frame may be") !=
+             std::string::npos);
+    // Nothing decides a file with no complete frame: the message names no line.
+    FA_CHECK(error_text([] { (void)read_all("1\n", "extxyz"); }) == "xyz: no complete frame");
+
+    // Frame 2 of the dump has one row of two, and the next TIMESTEP (line 21) decides it.
+    const std::string dump = std::string(kDumpFrame) +
+                             "ITEM: TIMESTEP\n1\nITEM: NUMBER OF ATOMS\n2\n"
+                             "ITEM: BOX BOUNDS pp pp pp\n0 4\n0 4\n0 4\n"
+                             "ITEM: ATOMS id type x y z\n1 1 0 0 0\nITEM: TIMESTEP\n2\n";
+    FA_CHECK(error_text([&] { (void)read_all(dump, "lammps-dump"); }).find(
+                 "LAMMPS dump: line 21: frame 2 is cut short") != std::string::npos);
+}
+
+// Plain XYZ (format "xyz") reads the same framing as extended XYZ, so a Properties=
+// key sets the row width of its frames (audit finding 6, documented in xyz.hpp).
+FA_TEST(plain_xyz_framing_follows_properties_widths) {
+    // Properties= makes a row six fields wide, so a four-field row is cut (no frame).
+    FA_CHECK(error_text([] {
+                 (void)read_all("1\nProperties=species:S:1:pos:R:3:x:R:2\nFe 0 0 0\n", "xyz");
+             }) == "xyz: no complete frame");
+    FA_CHECK(read_all("1\nProperties=species:S:1:pos:R:3:x:R:2\nFe 0 0 0 1 2\n", "xyz").size() == 1);
 }
 
 FA_TEST_MAIN()

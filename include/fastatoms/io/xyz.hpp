@@ -11,6 +11,12 @@
 /// arrays, one space-joined value per atom when a column has several tokens;
 /// a `species` column also fills "labels"), other key=value pairs -> info.
 /// Number formatting on write is shortest round-trip.
+///
+/// Framing (both formats): frame boundaries come from the scanner's extended XYZ
+/// layout, which reads a `Properties=` key of the comment line for the row width.
+/// So plain XYZ (format "xyz") is framed by a Properties= width too, although its
+/// comment line is never parsed: with Properties=species:S:1:pos:R:3:x:R:2 a row
+/// needs six fields. Fields are split on spaces and tabs only.
 
 #include <cstdint>
 #include <string>

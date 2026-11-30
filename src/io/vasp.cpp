@@ -99,6 +99,18 @@ bool is_blank_strict(std::string_view line) noexcept {
     return line.find_first_not_of(" \t") == std::string_view::npos;
 }
 
+/// The number of line ends in `text`: LF, CRLF and a lone CR each end one line (the
+/// scanner's line rule). Used to turn a header's span into its first file line.
+std::size_t count_terminators(std::string_view text) noexcept {
+    std::size_t n = 0;
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        if (text[i] == '\n' || (text[i] == '\r' && (i + 1 == text.size() || text[i + 1] != '\n'))) {
+            ++n;
+        }
+    }
+    return n;
+}
+
 [[noreturn]] void fail(std::size_t index, const std::string& what) {
     throw FormatError("vasp: line " + std::to_string(index + 1) + ": " + what);
 }
@@ -107,6 +119,16 @@ std::string_view line_at(const Lines& lines, std::size_t index, const char* what
     if (index >= lines.size()) {
         throw FormatError("vasp: unexpected end of file, expected " + std::string(what) +
                           " at line " + std::to_string(index + 1));
+    }
+    return lines[index];
+}
+
+/// line_at with the file base: `base` is the 0-based file index of lines[0].
+std::string_view line_at_base(std::size_t base, const Lines& lines, std::size_t index,
+                              const char* what) {
+    if (index >= lines.size()) {
+        throw FormatError("vasp: unexpected end of file, expected " + std::string(what) +
+                          " at line " + std::to_string(base + index + 1));
     }
     return lines[index];
 }
@@ -203,8 +225,12 @@ struct Header {
 /// against the coordinate lines left in `lines`; the frame reader turns it off,
 /// since the framing has checked the counts against the whole file.
 Header parse_header(const Lines& lines, std::size_t first, const PoscarReadOptions& options,
-                    bool check_counts = true, bool strict = false) {
+                    bool check_counts = true, bool strict = false, std::size_t base = 0) {
     Header h;
+    // Messages name file lines: index i of `lines` is file line base + i + 1.
+    const auto fail_at = [base](std::size_t index, const std::string& what) {
+        fail(base + index, what);
+    };
     // POSCAR splits on every blank character; the XDATCAR reader (strict) on spaces and
     // tabs. A `#` or `!` comment ends the code tokens of a line.
     const auto words = [strict](std::string_view line) {
@@ -214,10 +240,10 @@ Header parse_header(const Lines& lines, std::size_t first, const PoscarReadOptio
         const std::size_t cut = line.find_first_of("#!");
         return words(cut == std::string_view::npos ? line : line.substr(0, cut));
     };
-    h.comment = std::string(line_at(lines, first, "comment line"));
+    h.comment = std::string(line_at_base(base, lines, first, "comment line"));
 
     const std::size_t scale_index = first + 1;
-    const Tokens scale_tokens = code(line_at(lines, scale_index, "scale line"));
+    const Tokens scale_tokens = code(line_at_base(base, lines, scale_index, "scale line"));
     std::vector<double> scale;
     for (std::size_t k = 0; k < scale_tokens.size() && k < 3; ++k) {
         const auto value = parse_double(scale_tokens[k]);
@@ -227,21 +253,21 @@ Header parse_header(const Lines& lines, std::size_t first, const PoscarReadOptio
         scale.push_back(*value);
     }
     if (scale.size() != 1 && scale.size() != 3) {
-        fail(scale_index, "the scale line needs one or three numbers");
+        fail_at(scale_index, "the scale line needs one or three numbers");
     }
 
     std::array<Vec3, 3> lattice{};
     for (std::size_t r = 0; r < 3; ++r) {
         const std::size_t index = first + 2 + r;
-        const Tokens t = words(line_at(lines, index, "lattice vector"));
+        const Tokens t = words(line_at_base(base, lines, index, "lattice vector"));
         if (t.size() < 3) {
-            fail(index, "a lattice vector needs three numbers");
+            fail_at(index, "a lattice vector needs three numbers");
         }
         std::array<double, 3> v{};
         for (std::size_t k = 0; k < 3; ++k) {
             const auto value = parse_double(t[k]);
             if (!value) {
-                fail(index, "bad lattice number '" + std::string(t[k]) + "'");
+                fail_at(index, "bad lattice number '" + std::string(t[k]) + "'");
             }
             v[k] = *value;
         }
@@ -257,20 +283,20 @@ Header parse_header(const Lines& lines, std::size_t first, const PoscarReadOptio
         if (s < 0.0) {
             const double det = Mat3::from_rows(lattice[0], lattice[1], lattice[2]).determinant();
             if (det == 0.0) {
-                fail(scale_index, "a negative scale (target volume) needs a non-singular cell");
+                fail_at(scale_index, "a negative scale (target volume) needs a non-singular cell");
             }
             const double f = std::cbrt(-s / std::abs(det));
             h.factor = {f, f, f};
         } else {
             if (s == 0.0) {
-                fail(scale_index, "the scale factor must be nonzero");
+                fail_at(scale_index, "the scale factor must be nonzero");
             }
             h.factor = {s, s, s};
         }
     } else {
         for (std::size_t k = 0; k < 3; ++k) {
             if (!(scale[k] > 0.0)) {
-                fail(scale_index, "per-axis scale factors must be positive");
+                fail_at(scale_index, "per-axis scale factors must be positive");
             }
             h.factor[k] = scale[k];
         }
@@ -284,19 +310,19 @@ Header parse_header(const Lines& lines, std::size_t first, const PoscarReadOptio
 
     // Line 6 is either the VASP 5 species line or the VASP 4 counts line.
     std::size_t counts_at = first + 5;
-    const Tokens line5 = code(line_at(lines, counts_at, "species or counts line"));
+    const Tokens line5 = code(line_at_base(base, lines, counts_at, "species or counts line"));
     if (line5.empty()) {
-        fail(counts_at, "blank line where the species or counts line is expected");
+        fail_at(counts_at, "blank line where the species or counts line is expected");
     }
     Tokens labels;
     if (!parse_integer(line5[0])) {
         labels = line5;
         counts_at = first + 6;
     }
-    const Tokens count_tokens = code(line_at(lines, counts_at, "atom counts line"));
+    const Tokens count_tokens = code(line_at_base(base, lines, counts_at, "atom counts line"));
     h.next = counts_at + 1;
     if (count_tokens.empty()) {
-        fail(counts_at, "no atom counts");
+        fail_at(counts_at, "no atom counts");
     }
     // Every atom needs its own coordinate line after the counts line. The
     // bound is checked per count, before the sum, so the sum cannot overflow,
@@ -308,11 +334,11 @@ Header parse_header(const Lines& lines, std::size_t first, const PoscarReadOptio
     for (const std::string_view t : count_tokens) {
         const auto c = parse_integer(t);
         if (!c || *c < 0) {
-            fail(counts_at, "bad atom count '" + std::string(t) + "'");
+            fail_at(counts_at, "bad atom count '" + std::string(t) + "'");
         }
         const auto count = static_cast<std::uint64_t>(*c);
         if (check_counts && count > remaining - total) {
-            fail(counts_at, "atom count '" + std::string(t) + "' needs more coordinate lines than the " +
+            fail_at(counts_at, "atom count '" + std::string(t) + "' needs more coordinate lines than the " +
                                 std::to_string(remaining) + " left in the file");
         }
         total += static_cast<std::size_t>(count);
@@ -323,7 +349,7 @@ Header parse_header(const Lines& lines, std::size_t first, const PoscarReadOptio
         for (const std::string& name : names) {
             const int z = try_number_from_label(name);
             if (z < 0) {
-                fail(index, "cannot tell the element of species '" + name + "'");
+                fail_at(index, "cannot tell the element of species '" + name + "'");
             }
             h.numbers.push_back(z);
         }
@@ -332,7 +358,7 @@ Header parse_header(const Lines& lines, std::size_t first, const PoscarReadOptio
 
     if (!labels.empty()) {
         if (labels.size() != count_tokens.size()) {
-            fail(first + 5, "the species line names " + std::to_string(labels.size()) +
+            fail_at(first + 5, "the species line names " + std::to_string(labels.size()) +
                                 " species but the counts line has " +
                                 std::to_string(count_tokens.size()));
         }
@@ -352,7 +378,7 @@ Header parse_header(const Lines& lines, std::size_t first, const PoscarReadOptio
                 std::all_of(comment_tokens.begin(), comment_tokens.end(),
                             [](std::string_view t) { return try_number_from_label(t) >= 0; });
             if (!all_labels) {
-                fail(first, "VASP 4 file without a species line: pass the species option "
+                fail_at(first, "VASP 4 file without a species line: pass the species option "
                             "or name the species in the comment line");
             }
             for (const std::string_view t : comment_tokens) {
@@ -360,14 +386,14 @@ Header parse_header(const Lines& lines, std::size_t first, const PoscarReadOptio
             }
         }
         if (names.size() != count_tokens.size()) {
-            fail(counts_at, std::to_string(names.size()) + " species given but the counts line has " +
+            fail_at(counts_at, std::to_string(names.size()) + " species given but the counts line has " +
                                 std::to_string(count_tokens.size()) + " entries");
         }
         resolve(names, counts_at);
     }
 
     if (h.size() == 0) {
-        fail(counts_at, "the structure has no atoms");
+        fail_at(counts_at, "the structure has no atoms");
     }
     return h;
 }
@@ -763,10 +789,15 @@ Atoms read_xdatcar_frame(std::string_view frame, std::string_view header,
     std::size_t i = 0;
     std::optional<Header> parsed;
     if (!header.empty()) {
-        parsed = parse_header(Lines(header, util::LineRule::scan), 0, options, false, true);
+        // A fixed-cell header ends right before the frame, so its first line is the
+        // frame's line minus the header's own line count.
+        const std::size_t lines_in_header = count_terminators(header);
+        const std::size_t header_base = lines_in_header <= file_base ? file_base - lines_in_header : 0;
+        parsed = parse_header(Lines(header, util::LineRule::scan), 0, options, false, true,
+                              header_base);
     } else {
         // The frame has its own header (a variable-cell file): skip it.
-        parsed = parse_header(lines, 0, options, false, true);
+        parsed = parse_header(lines, 0, options, false, true, file_base);
         i = parsed->next;
     }
     const Header& h = *parsed;
