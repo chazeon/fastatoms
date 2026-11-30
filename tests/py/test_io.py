@@ -210,6 +210,25 @@ def test_format_guessed_from_content_for_nameless_file_object() -> None:
     assert list(atoms.arrays["id"]) == [1, 2, 3]
 
 
+def test_label_poscar_with_no_name_is_read_without_a_format(tmp_path: Path) -> None:
+    # One frame, VASP 5 species labels, no "configuration=" line: a POSCAR, not an XDATCAR.
+    require_format("vasp")
+    text = (
+        "unique labels\n1.0\n  8.4 0.0 0.0\n  0.0 8.4 0.0\n  0.0 0.0 8.4\n"
+        "Mg1 Mg2 Mg3 Mg4 O1 O2 O3 O4\n1 1 1 1 1 1 1 1\nDirect\n"
+        "0.0 0.0 0.0\n0.5 0.0 0.0\n0.0 0.5 0.0\n0.0 0.0 0.5\n"
+        "0.5 0.5 0.0\n0.5 0.0 0.5\n0.0 0.5 0.5\n0.5 0.5 0.5\n"
+    )
+    for source in (stdio.StringIO(text), stdio.BytesIO(text.encode())):
+        atoms = fastatoms.io.read(source)
+        assert len(atoms) == 8
+        assert atoms.labels == ["Mg1", "Mg2", "Mg3", "Mg4", "O1", "O2", "O3", "O4"]
+        assert atoms.symbols[0] == "Mg" and atoms.symbols[7] == "O"
+    path = tmp_path / "structure.txt"
+    path.write_text(text.replace("\n", "\r\n"))
+    assert len(fastatoms.io.read(path)) == 8
+
+
 def test_unnamed_xyz_stream_is_guessed_from_content() -> None:
     atoms = fastatoms.io.read(stdio.StringIO("1\n\nH 0 0 0\n"))
     assert list(atoms.symbols) == ["H"]

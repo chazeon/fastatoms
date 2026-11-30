@@ -91,6 +91,15 @@ FA_TEST(guess_format_content_and_precedence) {
         FA_CHECK(guess_format("POSCAR", "") == "vasp");
         FA_CHECK(guess_format("CONTCAR", xyz) == "vasp");
     }
+    // A POSCAR head with no coordinate-mode line is not guessed as one, and a label
+    // species line is a POSCAR species line (only the counts must be integers).
+    if (have("vasp")) {
+        const std::string lattice = "t\n1.0\n4 0 0\n0 4 0\n0 0 4\n";
+        FA_CHECK(guess_format("", lattice + "Fe_pv O\n1 1\nDirect\n") == "vasp");
+        FA_CHECK(guess_format("", lattice + "Fe_pv O\n1 1\n! comment\nDirect\n") == "");
+        FA_CHECK(guess_format("", lattice + "Fe_pv O\n1 1 ! one each\nCartesian\n") == "vasp");
+        FA_CHECK(guess_format("", lattice + "2\nSelective dynamics\nDirect\n") == "vasp");
+    }
     // Input that matches nothing.
     FA_CHECK(guess_format("", "hello world\n").empty());
     FA_CHECK(guess_format("", "").empty());

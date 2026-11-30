@@ -204,6 +204,34 @@ const LAMMPS_DUMP = [
   "",
 ].join("\n");
 
+test("format guess with no filename: a one-frame POSCAR with species labels is read as vasp", {
+  skip: !has("vasp"),
+}, () => {
+  const text = [
+    "unique labels",
+    "1.0",
+    "  8.4 0.0 0.0",
+    "  0.0 8.4 0.0",
+    "  0.0 0.0 8.4",
+    "Mg1 Mg2 Mg3 Mg4 O1 O2 O3 O4",
+    "1 1 1 1 1 1 1 1",
+    "Direct",
+    "0.0 0.0 0.0",
+    "0.5 0.0 0.0",
+    "0.0 0.5 0.0",
+    "0.0 0.0 0.5",
+    "0.5 0.5 0.0",
+    "0.5 0.0 0.5",
+    "0.0 0.5 0.5",
+    "0.5 0.5 0.5",
+    "",
+  ].join("\n");
+  const atoms = io.read(text);
+  assert.equal(atoms.length, 8);
+  assert.deepEqual(atoms.getChemicalSymbols().slice(0, 1), ["Mg"]);
+  assert.deepEqual(atoms.getChemicalSymbols().slice(4), ["O", "O", "O", "O"]);
+});
+
 test("format guess with no filename: plain XYZ text is read as xyz", { skip: !has("xyz") && !has("extxyz") }, () => {
   const atoms = io.read("1\n\nH 0 0 0\n");
   assert.equal(atoms.length, 1);

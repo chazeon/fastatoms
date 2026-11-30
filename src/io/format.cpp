@@ -416,6 +416,140 @@ bool has_cif_signature(std::string_view head) {
            head.find("_cell_length") != std::string_view::npos;
 }
 
+/// The fields of a line: the runs of non-blank bytes (spaces and tabs separate them).
+std::vector<std::string_view> fields_of(std::string_view line) {
+    std::vector<std::string_view> out;
+    while (true) {
+        line = trim_view(line);
+        if (line.empty()) {
+            return out;
+        }
+        const std::size_t end = line.find_first_of(" \t");
+        out.push_back(line.substr(0, end));
+        if (end == std::string_view::npos) {
+            return out;
+        }
+        line.remove_prefix(end);
+    }
+}
+
+/// The lines of a head, without their terminators (a trailing '\r' is dropped).
+std::vector<std::string_view> head_lines(std::string_view text) {
+    std::vector<std::string_view> lines;
+    while (!text.empty()) {
+        const std::size_t nl = text.find('\n');
+        std::string_view line = text.substr(0, nl);
+        if (!line.empty() && line.back() == '\r') {
+            line.remove_suffix(1);
+        }
+        lines.push_back(line);
+        if (nl == std::string_view::npos) {
+            break;
+        }
+        text.remove_prefix(nl + 1);
+    }
+    return lines;
+}
+
+/// A POSCAR real: an optional sign, a mantissa with one or more digits and at most one
+/// dot, then an optional exponent (e, E, d or D) with its own optional sign and digits.
+bool is_poscar_real(std::string_view w) {
+    std::size_t i = 0;
+    if (i < w.size() && (w[i] == '+' || w[i] == '-')) {
+        ++i;
+    }
+    std::size_t digits = 0;
+    std::size_t dots = 0;
+    while (i < w.size() && (std::isdigit(static_cast<unsigned char>(w[i])) != 0 || w[i] == '.')) {
+        if (w[i] == '.') {
+            ++dots;
+        } else {
+            ++digits;
+        }
+        ++i;
+    }
+    if (digits == 0 || dots > 1) {
+        return false;
+    }
+    if (i < w.size() && (w[i] == 'e' || w[i] == 'E' || w[i] == 'd' || w[i] == 'D')) {
+        ++i;
+        if (i < w.size() && (w[i] == '+' || w[i] == '-')) {
+            ++i;
+        }
+        std::size_t exp_digits = 0;
+        while (i < w.size() && std::isdigit(static_cast<unsigned char>(w[i])) != 0) {
+            ++i;
+            ++exp_digits;
+        }
+        if (exp_digits == 0) {
+            return false;
+        }
+    }
+    return i == w.size();
+}
+
+bool is_all_integers(const std::vector<std::string_view>& fields) {
+    return !fields.empty() &&
+           std::all_of(fields.begin(), fields.end(), [](std::string_view w) {
+               return !w.empty() && std::all_of(w.begin(), w.end(), [](char c) {
+                          return std::isdigit(static_cast<unsigned char>(c)) != 0;
+                      });
+           });
+}
+
+/// The layout of a POSCAR or CONTCAR at the head of the text: a non-blank title line, a
+/// scale line, three lattice rows, the VASP 5 species line (VASP 4 has none), the atom
+/// counts, an optional "Selective dynamics" line, then a "Direct" or "Cartesian" line.
+/// The species may be labels (Fe_pv), elements or absent: only the counts line is read
+/// as integers. An XDATCAR is not one: its header carries a configuration= line.
+bool has_poscar_layout(std::string_view head) {
+    constexpr std::string_view kBom = "\xEF\xBB\xBF";
+    if (head.starts_with(kBom)) {
+        head.remove_prefix(kBom.size());
+    }
+    if (head.find("configuration=") != std::string_view::npos) {
+        return false;
+    }
+    const std::vector<std::string_view> lines = head_lines(head);
+    // A blank title is an XDATCAR header's (the spec's blank-title rule), not a POSCAR's.
+    if (lines.size() < 7 || trim_view(lines[0]).empty()) {
+        return false;
+    }
+    const auto is_scale = [&](std::size_t k) {
+        const auto f = fields_of(lines[k]);
+        return f.size() == 1 && is_poscar_real(f[0]);
+    };
+    const auto is_lattice = [&](std::size_t k) {
+        const auto f = fields_of(lines[k]);
+        return f.size() == 3 && std::all_of(f.begin(), f.end(), is_poscar_real);
+    };
+    if (!is_scale(1) || !is_lattice(2) || !is_lattice(3) || !is_lattice(4)) {
+        return false;
+    }
+    // A counts line may carry a "!" comment, as the reader allows. VASP 4: the counts at
+    // line 5. VASP 5: a species line at 5 (not integers), the counts at 6.
+    const auto counts_fields = [&](std::size_t k) {
+        return fields_of(lines[k].substr(0, lines[k].find('!')));
+    };
+    std::size_t counts = 0;
+    if (is_all_integers(counts_fields(5))) {
+        counts = 5;
+    } else if (lines.size() > 6 && is_all_integers(counts_fields(6))) {
+        counts = 6;
+    } else {
+        return false;
+    }
+    std::size_t at = counts + 1;
+    const auto starts_with_char = [&](std::size_t k, std::string_view chars) {
+        const std::string_view t = trim_view(lines[k]);
+        return !t.empty() && chars.find(t.front()) != std::string_view::npos;
+    };
+    if (at < lines.size() && starts_with_char(at, "Ss")) {
+        ++at;
+    }
+    return at < lines.size() && starts_with_char(at, "DdCcKk");
+}
+
 /// A LAMMPS data header: an "atoms" count line and a "<lo> <hi> xlo xhi" box line.
 bool has_lammps_data_signature(const util::LineIndex& lines) {
     bool atoms = false;
@@ -468,6 +602,10 @@ std::string guess_format(std::string_view filename, std::string_view head) {
         const std::string_view layout = scan::sniff(head, true);
         if (layout == "lammps-dump") {
             guess = "lammps-dump";
+        } else if (has_poscar_layout(head)) {
+            // A POSCAR with no configuration= line. The sniff can call a header cut at its
+            // "Direct" line an XDATCAR, and it reads no POSCAR at all, so the layout is checked here.
+            guess = "vasp";
         } else if (layout == "xdatcar") {
             guess = "xdatcar";
         } else if (has_cif_signature(head)) {

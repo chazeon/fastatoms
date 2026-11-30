@@ -288,6 +288,32 @@ def test_guess_format_from_name(filename: str, fmt: str) -> None:
     assert fastatoms.guess_format(filename) == fmt
 
 
+# A one-frame VASP 5 POSCAR whose species line holds labels, with no name to say so.
+POSCAR_LABELS = (
+    "unique labels\n1.0\n  8.4 0.0 0.0\n  0.0 8.4 0.0\n  0.0 0.0 8.4\n"
+    "Mg1 Mg2 Mg3 Mg4 O1 O2 O3 O4\n1 1 1 1 1 1 1 1\nDirect\n"
+    + "".join(f"{0.5 * (k % 2)} {0.5 * ((k // 2) % 2)} {0.5 * (k // 4)}\n" for k in range(8))
+)
+XDATCAR_ONE = "title\n1.0\n 4 0 0\n 0 4 0\n 0 0 4\nFe\n1\nDirect configuration=     1\n0.25 0.25 0.25\n"
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+@pytest.mark.parametrize("final_newline", [True, False])
+def test_guess_format_poscar_from_content(newline: str, final_newline: bool) -> None:
+    require_format("vasp")
+    text = POSCAR_LABELS.replace("\n", newline)
+    if not final_newline:
+        text = text.rstrip("\r\n")
+    assert fastatoms.guess_format("", text) == "vasp"
+    # A head that stops at the "Direct" line is still a POSCAR, not an XDATCAR.
+    assert fastatoms.guess_format("", POSCAR_LABELS[: POSCAR_LABELS.index("0.0 0.0 0.0")]) == "vasp"
+
+
+def test_guess_format_content_keeps_xdatcar_with_configuration_line() -> None:
+    require_format("xdatcar")
+    assert fastatoms.guess_format("", XDATCAR_ONE) == "xdatcar"
+
+
 def test_available_formats_and_can_write_are_consistent() -> None:
     names = fastatoms.available_formats()
     assert isinstance(names, list)

@@ -523,4 +523,46 @@ FA_TEST(decided27_blank_unterminated_tail_keeps_the_complete_frame) {
     }
 }
 
+// Item 20: a one-frame POSCAR with no name is guessed from its content and read. Its
+// species line may hold labels (VASP 5), elements, or nothing (VASP 4). Without a
+// configuration= line it is not an XDATCAR, even when the head stops at its "Direct" line.
+FA_TEST(item20_poscar_content_guess_and_read) {
+    const std::string labels =
+        "unique labels\n1.0\n  8.4 0.0 0.0\n  0.0 8.4 0.0\n  0.0 0.0 8.4\n"
+        "Mg1 Mg2 Mg3 Mg4 O1 O2 O3 O4\n1 1 1 1 1 1 1 1\nDirect\n"
+        "0.0 0.0 0.0\n0.5 0.0 0.0\n0.0 0.5 0.0\n0.0 0.0 0.5\n"
+        "0.5 0.5 0.0\n0.5 0.0 0.5\n0.0 0.5 0.5\n0.5 0.5 0.5\n";
+    FA_CHECK(guess_format("", labels) == "vasp");
+    const Atoms a = read(labels, guess_format("", labels));
+    FA_CHECK(a.size() == 8);
+    FA_CHECK((a.string_array("labels") ==
+              std::vector<std::string>{"Mg1", "Mg2", "Mg3", "Mg4", "O1", "O2", "O3", "O4"}));
+    FA_CHECK(a.symbol(0) == "Mg" && a.symbol(7) == "O");
+
+    // Element species, VASP 4 (no species line), Cartesian, Selective dynamics and CRLF.
+    const std::string elements = "t\n1.0\n4 0 0\n0 4 0\n0 0 4\nFe O\n1 1\nCartesian\n0 0 0\n2 2 2\n";
+    FA_CHECK(read(elements, guess_format("", elements)).size() == 2);
+    const std::string vasp4 = "t\n1.0\n4 0 0\n0 4 0\n0 0 4\n2\nDirect\n0 0 0\n0.5 0.5 0.5\n";
+    FA_CHECK(read(vasp4, guess_format("", vasp4)).size() == 2);
+    const std::string selective = "t\n1.0\n4 0 0\n0 4 0\n0 0 4\nFe_pv\n1\nSelective dynamics\nDirect\n"
+                                  "0 0 0 T T T\n";
+    FA_CHECK(read(selective, guess_format("", selective)).size() == 1);
+    std::string crlf = labels;
+    for (std::size_t at = crlf.find('\n'); at != std::string::npos; at = crlf.find('\n', at + 2)) {
+        crlf.insert(at, "\r");
+    }
+    FA_CHECK(read(crlf, guess_format("", crlf)).size() == 8);
+
+    // A head that stops at the "Direct" line is still a POSCAR, not an XDATCAR.
+    const std::string head = labels.substr(0, labels.find("0.0 0.0 0.0"));
+    FA_CHECK(guess_format("", head) == "vasp");
+    // A blank title is an XDATCAR header's (the spec's blank-title rule), not a POSCAR's.
+    FA_CHECK(guess_format("", "\n" + labels) != "vasp");
+
+    // A real XDATCAR (with its configuration line) is still an XDATCAR.
+    const std::string xd = xdatcar_one("Direct configuration=     1");
+    FA_CHECK(guess_format("", xd) == "xdatcar");
+    FA_CHECK(read(xd, guess_format("", xd)).size() == 1);
+}
+
 FA_TEST_MAIN()
