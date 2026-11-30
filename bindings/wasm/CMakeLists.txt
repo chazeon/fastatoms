@@ -42,7 +42,7 @@ endif()
 add_executable(fastatoms_wasm bindings.cpp)
 target_link_libraries(fastatoms_wasm PRIVATE fastatoms)
 target_compile_features(fastatoms_wasm PRIVATE cxx_std_20)
-target_compile_options(fastatoms_wasm PRIVATE ${FASTATOMS_WASM_OPT} ${FASTATOMS_WASM_EH} ${FASTATOMS_WASM_LTO_FLAGS})
+target_compile_options(fastatoms_wasm PRIVATE ${FASTATOMS_WASM_OPT} ${FASTATOMS_WASM_EH} ${FASTATOMS_WASM_LTO_FLAGS} ${FASTATOMS_FP_CONTRACT_FLAGS})
 
 set_target_properties(fastatoms_wasm PROPERTIES
     OUTPUT_NAME "fastatoms"

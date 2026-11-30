@@ -28,6 +28,9 @@ foreach(name IN LISTS FASTATOMS_CORE_TESTS)
     add_executable(${name} ${name}.cpp ${CMAKE_SOURCE_DIR}/src/util/text.cpp)
     target_link_libraries(${name} PRIVATE fastatoms)
     target_include_directories(${name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    # The tests recompute distances with the same expressions as the library
+    # (see FASTATOMS_FP_CONTRACT_FLAGS in the top-level CMakeLists).
+    target_compile_options(${name} PRIVATE ${FASTATOMS_FP_CONTRACT_FLAGS})
     target_compile_definitions(${name} PRIVATE
         FASTATOMS_TEST_DATA="${CMAKE_SOURCE_DIR}/tests/data")
     add_test(NAME ${name} COMMAND ${name})

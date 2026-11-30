@@ -47,6 +47,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
+      - name: Toolchain
+        run: |
+          uname -m
+          c++ --version
+
       - uses: actions/checkout@v7
 
       # Key prefix deps-src-v2- replaces the old deps- key, which held whole
@@ -150,6 +155,11 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 45
     steps:
+      - name: Toolchain
+        run: |
+          uname -m
+          c++ --version
+
       - uses: actions/checkout@v7
 
       - name: Restore FetchContent sources

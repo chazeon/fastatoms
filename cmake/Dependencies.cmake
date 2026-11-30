@@ -49,6 +49,7 @@ if(FASTATOMS_WITH_CIF)
         ${GEMMI_DIR}/src/sprintf.cpp)
     target_include_directories(fastatoms_gemmi SYSTEM PUBLIC ${GEMMI_DIR}/include)
     target_compile_features(fastatoms_gemmi PUBLIC cxx_std_17)
+    target_compile_options(fastatoms_gemmi PRIVATE ${FASTATOMS_FP_CONTRACT_FLAGS})
     set_target_properties(fastatoms_gemmi PROPERTIES POSITION_INDEPENDENT_CODE ON)
 endif()
 
@@ -102,6 +103,7 @@ if(FASTATOMS_WITH_NEIGHBORS)
     target_include_directories(fastatoms_vesin SYSTEM PUBLIC ${VESIN_DIR}/vesin/include)
     target_include_directories(fastatoms_vesin PRIVATE ${_v})
     target_compile_features(fastatoms_vesin PUBLIC cxx_std_17)
+    target_compile_options(fastatoms_vesin PRIVATE ${FASTATOMS_FP_CONTRACT_FLAGS})
     # No static define is needed: vesin.h leaves VESIN_API empty unless
     # VESIN_SHARED is defined, so a static build has no import/export marks.
     set_target_properties(fastatoms_vesin PROPERTIES POSITION_INDEPENDENT_CODE ON)
@@ -158,6 +160,9 @@ if(FASTATOMS_WITH_SYMMETRY)
     target_include_directories(fastatoms_spglib PRIVATE
         ${SPGLIB_DIR}/src ${CMAKE_CURRENT_BINARY_DIR}/spglib_generated)
     target_compile_definitions(fastatoms_spglib PRIVATE SPG_BUILD)
+    # spglib's symmetry tolerances are compared against products, so its C
+    # sources get the same contraction setting as the library.
+    target_compile_options(fastatoms_spglib PRIVATE ${FASTATOMS_FP_CONTRACT_FLAGS})
     # The archive is static, so callers must not compile for __declspec(dllimport)
     # on MSVC. Same as upstream spglib's own static-library setting.
     target_compile_definitions(fastatoms_spglib PUBLIC SPG_STATIC_LIBRARY)

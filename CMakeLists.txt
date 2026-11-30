@@ -43,6 +43,20 @@ option(FASTATOMS_BUILD_PYTHON "Build the pybind11 test module"  OFF)
 option(FASTATOMS_BUILD_WASM   "Build the embind module (Emscripten only)" ${EMSCRIPTEN})
 option(FASTATOMS_ENABLE_WERROR "Treat warnings as errors" OFF)
 
+# Floating-point contraction. GCC defaults to -ffp-contract=fast in GNU mode,
+# so where FMA exists it fuses a*b+c across statements, and two inlined copies
+# of the same expression can round differently. Clang fuses only within one
+# expression. -ffp-contract=off keeps every product and sum separately
+# rounded, so results are bit-identical across compilers and match numpy and
+# ASE, which never fuse. The deliberate FMAs (std::fma in ase_shift) are
+# explicit calls and are not affected. Applied to every fastatoms-compiled
+# target: the library, the vendored gemmi/vesin/spglib sources (spglib's
+# tolerances depend on it), the tests, the Python extension and the wasm module.
+# The genex is empty for MSVC.
+set(FASTATOMS_FP_CONTRACT_FLAGS
+    "$<$<COMPILE_LANG_AND_ID:CXX,GNU,Clang,AppleClang>:-ffp-contract=off>"
+    "$<$<COMPILE_LANG_AND_ID:C,GNU,Clang,AppleClang>:-ffp-contract=off>")
+
 include(cmake/Dependencies.cmake)
 
 # ---------------------------------------------------------------------------
@@ -90,6 +104,7 @@ target_include_directories(fastatoms PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)
 target_compile_definitions(fastatoms PUBLIC ${FASTATOMS_FEATURE_DEFINES})
 target_compile_features(fastatoms PUBLIC cxx_std_20)
+target_compile_options(fastatoms PRIVATE ${FASTATOMS_FP_CONTRACT_FLAGS})
 if(FASTATOMS_WITH_CIF)
     target_link_libraries(fastatoms PRIVATE fastatoms_gemmi)
 endif()

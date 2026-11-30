@@ -14,6 +14,7 @@ pybind11_add_module(_core MODULE
 
 target_link_libraries(_core PRIVATE FastAtoms::fastatoms)
 target_include_directories(_core PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_compile_options(_core PRIVATE ${FASTATOMS_FP_CONTRACT_FLAGS})
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(_core PRIVATE -Wall -Wextra -Wshadow)
