@@ -10,7 +10,7 @@ from __future__ import annotations
 import gzip
 import operator
 import os
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import Any, overload
 
 from fastatoms import _core
@@ -115,13 +115,24 @@ def _split_at_sign(filename: Any, index: Any, do_not_split_by_at_sign: bool) -> 
     return base, parsed
 
 
-def _guess(name: str | None, head: str, format: str | None, final: bool = True) -> str:
+def _guess(
+    name: str | None,
+    head: str,
+    format: str | None,
+    final: bool = True,
+    whole_text: Callable[[], str] | None = None,
+) -> str:
     """The format name: the explicit one, else the core's guess from name and head.
 
-    ``final`` is False when ``head`` holds only the first bytes of the contents."""
+    ``final`` is False when ``head`` holds only the first bytes of the contents. Then,
+    when the head decides nothing, the guess is retried once with ``whole_text()`` as
+    the whole input: the text is only built on that fallback path."""
     if format is not None:
         return format
-    fmt = _core.guess_format(_strip_gz(name) if name else "", head, final=final)
+    stem = _strip_gz(name) if name else ""
+    fmt = _core.guess_format(stem, head, final=final)
+    if not fmt and not final and whole_text is not None:
+        fmt = _core.guess_format(stem, whole_text(), final=True)
     if not fmt:
         label = name if name else "<file object>"
         raise ValueError(f"cannot determine the file format of {label!r}; pass format=")
@@ -165,8 +176,9 @@ def _read_resolved(filename: Any, index: Any, format: str | None, kwargs: dict[s
     """Read ``filename`` with an already-split path and index."""
     data, name = _load(filename)
     head, whole = _head(data)
-    fmt = _guess(name, head, format, whole)
-    return _frames(_text(data), fmt, index, kwargs)
+    text = _text(data)
+    fmt = _guess(name, head, format, whole, lambda: text)
+    return _frames(text, fmt, index, kwargs)
 
 
 @overload

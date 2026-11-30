@@ -240,15 +240,20 @@ def test_long_nameless_poscar_reads_without_a_format() -> None:
     assert list(atoms.symbols[:1]) == ["Mg"] and list(atoms.symbols[-1:]) == ["O"]
 
 
-def test_poscar_species_longer_than_the_guess_head_is_not_an_xdatcar() -> None:
-    # gemmy's case through read(): the species line runs past the 4096-byte head. The guess
-    # must not call the cut header an XDATCAR; with no name it cannot decide and says so.
+def test_poscar_species_longer_than_the_guess_head_reads_with_no_name() -> None:
+    # gemmy's case through read(): the species line runs past the 4096-byte head. The prefix
+    # guess decides nothing, so read() retries once with the whole text and reads all 800 atoms.
+    require_format("vasp")
     species = " ".join(f"Mg{i}" for i in range(800))
     counts = " ".join(["1"] * 800)
     text = "unique labels\n1.0\n 8 0 0\n 0 8 0\n 0 0 8\n" + species + "\n" + counts + "\nDirect\n"
     text += "0.0 0.0 0.0\n" * 800
-    with pytest.raises(ValueError, match="cannot determine"):
-        fastatoms.io.read(stdio.StringIO(text))
+    assert len(text) > 4096
+    for source in (stdio.StringIO(text), stdio.BytesIO(text.encode())):
+        atoms = fastatoms.io.read(source)
+        assert len(atoms) == 800
+        assert atoms.labels[0] == "Mg0" and atoms.labels[-1] == "Mg799"
+        assert set(atoms.symbols) == {"Mg"}
 
 
 def test_unnamed_xyz_stream_is_guessed_from_content() -> None:

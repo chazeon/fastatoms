@@ -247,17 +247,25 @@ test("format guess with no filename: a text longer than the 4096-char head is gu
   assert.equal(atoms.getChemicalSymbols()[399], "O");
 });
 
-test("format guess with no filename: a POSCAR whose species line runs past the head is not an xdatcar", {
+test("format guess with no filename: a POSCAR whose species line runs past the head reads all atoms", {
   skip: !has("vasp"),
 }, () => {
-  // gemmy's case: the first 4096 chars cut the species line. The guess must not call
-  // the cut header an XDATCAR; with no name it cannot decide, and says so.
+  // gemmy's case: the first 4096 chars cut the species line, so the prefix guess decides
+  // nothing and io.read retries once with the whole text.
   const species = Array.from({ length: 800 }, (_, k) => `Mg${k}`).join(" ");
   const counts = Array.from({ length: 800 }, () => "1").join(" ");
   const text = ["unique labels", "1.0", " 8 0 0", " 0 8 0", " 0 0 8", species, counts, "Direct"]
     .concat(Array.from({ length: 800 }, () => "0.0 0.0 0.0"))
     .join("\n");
-  assert.throws(() => io.read(text), /cannot determine/);
+  assert.ok(text.length > 4096);
+  const atoms = io.read(text);
+  assert.equal(atoms.length, 800);
+  assert.equal(atoms.getLabels()[0], "Mg0");
+  assert.equal(atoms.getLabels()[799], "Mg799");
+  assert.deepEqual([...new Set(atoms.getChemicalSymbols())], ["Mg"]);
+  // The same text as bytes takes the same fallback.
+  const bytes = new TextEncoder().encode(text);
+  assert.equal(io.read(bytes).length, 800);
 });
 
 test("format guess with no filename: plain XYZ text is read as xyz", { skip: !has("xyz") && !has("extxyz") }, () => {

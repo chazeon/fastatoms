@@ -132,16 +132,23 @@ function baseName(filename: string | undefined): string | undefined {
  * a strong content signature (a LAMMPS dump magic line in traj.xyz) wins over
  * the extension. This layer only passes both on.
  */
-function guessOrFail(filename: string | undefined, head: string, whole: boolean, label: string): string {
+function guessWith(filename: string | undefined, head: string, whole: boolean): string {
   const mod = requireModule();
   const name = baseName(filename) ?? "";
-  const guessed = native(() => mod.guessFormat(name, head, whole));
+  return native(() => mod.guessFormat(name, head, whole));
+}
+
+function orFail(guessed: string, label: string): string {
   if (guessed === "") {
     throw new Error(
       `cannot determine the structure format of ${label}: pass { format }, or a { filename } with a known extension`,
     );
   }
   return guessed;
+}
+
+function guessOrFail(filename: string | undefined, head: string, whole: boolean, label: string): string {
+  return orFail(guessWith(filename, head, whole), label);
 }
 
 /** Head of the text the format guess sees: enough for every content signature. */
@@ -157,7 +164,14 @@ function resolveFormat(
     return format;
   }
   const { head, whole } = guessHead(text);
-  return guessOrFail(filename, head, whole, label);
+  const guessed = guessWith(filename, head, whole);
+  if (guessed !== "" || whole) {
+    return orFail(guessed, label);
+  }
+  // The prefix decided nothing, and this layer holds the whole text: guess once more
+  // from all of it. The text is decoded only on this fallback path.
+  const all = typeof text === "string" ? text : new TextDecoder("utf-8", { ignoreBOM: true }).decode(text);
+  return orFail(guessWith(filename, all, true), label);
 }
 
 /**
