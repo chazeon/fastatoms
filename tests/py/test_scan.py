@@ -124,6 +124,7 @@ def test_error_names_its_frame_and_is_a_value_error() -> None:
     with pytest.raises(FrameError) as info:
         scanner.push(b"a\n---\nb\n!bad\n", True)
     assert cast(Any, info.value).frame == 2  # set at runtime; the stub cannot declare it
+    assert cast(Any, info.value).line == 4  # the line that decided it, set at runtime too
     assert isinstance(info.value, ValueError)
     assert "bad line" in str(info.value)
 
@@ -143,6 +144,7 @@ def test_an_input_with_no_complete_frame_is_an_error_naming_no_frame() -> None:
     with pytest.raises(FrameError) as info:
         scan.Scanner("lines-test").push(b"a\nb\n", True)
     assert cast(Any, info.value).frame is None
+    assert cast(Any, info.value).line is None
     assert "no complete frame" in str(info.value)
 
 

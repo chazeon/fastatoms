@@ -399,6 +399,8 @@ bool Scanner::advance(std::string_view bytes, bool final, std::vector<FrameRef>&
     // decides no line (one line is longer than the window, or the first line is held) is retried
     // with a doubled window. The lines a machine sees are those of one push, and a window that is
     // not last reports final = false to its machine, as a split push does.
+    // The 1-based line the machine is deciding, for the error it raises (0 outside a line).
+    std::uint64_t at_line = 0;
     try {
         std::size_t pos = 0;
         std::size_t window = kWindowBytes;
@@ -420,8 +422,10 @@ bool Scanner::advance(std::string_view bytes, bool final, std::vector<FrameRef>&
             std::size_t done = 0;
             for (; done < terminated; ++done) {
                 sink.seek(done);
+                at_line = cursor_.line + done;
                 const detail::Step step = machine_->line(sink.line(done), sink);
                 if (step == detail::Step::failed) {
+                    err.line = at_line;
                     return false;
                 }
                 if (step == detail::Step::held) {
@@ -434,7 +438,9 @@ bool Scanner::advance(std::string_view bytes, bool final, std::vector<FrameRef>&
             }
             if (done == terminated && lines.unterminated_last()) {
                 sink.seek(done);
+                at_line = cursor_.line + done;
                 if (machine_->tail(sink.line(done), sink, cut) == detail::Step::failed) {
+                    err.line = at_line;
                     return false;
                 }
                 ++done;
@@ -445,6 +451,7 @@ bool Scanner::advance(std::string_view bytes, bool final, std::vector<FrameRef>&
             if (last) {
                 if (final) {
                     bool dropped_tail = false;
+                    at_line = 0;  // the end of the input decides no line
                     if (machine_->finish(sink, dropped_tail) == detail::Step::failed) {
                         return false;
                     }
@@ -469,6 +476,7 @@ bool Scanner::advance(std::string_view bytes, bool final, std::vector<FrameRef>&
         return true;
     } catch (const detail::ScanFault& fault) {
         err = fault.error;
+        err.line = at_line;
         return false;
     }
 }

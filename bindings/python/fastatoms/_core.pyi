@@ -15,7 +15,9 @@ class FormatError(ValueError): ...
 class FrameError(ValueError):
     """A scanner error: a framing error from ``scan.Scanner.push``, an unknown format, a bad
     cursor, or ``end()`` before the final push. Its ``frame`` attribute is the frame it names,
-    or None when it names none. A scanner's ``name`` is prepended to the message."""
+    or None when it names none. Its ``line`` attribute is the 1-based file line that decided
+    the error, or None when no line does (for example "no complete frame"). A scanner's
+    ``name`` is prepended to the message."""
 
 class Atoms:
     info: dict[str, Any]

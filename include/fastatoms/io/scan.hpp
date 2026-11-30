@@ -81,10 +81,14 @@ struct FrameRef {
     bool operator==(const FrameRef&) const = default;
 };
 
-/// A framing error. `frame` is the frame it names, 0 when it names none.
+/// A framing error. `frame` is the frame it names, 0 when it names none. `line` is the
+/// 1-based file line the machine decided the error on (the line it was processing when
+/// it raised it), or 0 when no line decides it (no complete frame, the frame-number limit,
+/// a cursor problem). The text is the same whichever way the line is known.
 struct ScanError {
     std::uint32_t frame{0};
     std::string text;
+    std::uint64_t line{0};
 
     bool operator==(const ScanError&) const = default;
 };

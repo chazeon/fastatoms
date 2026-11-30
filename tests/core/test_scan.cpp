@@ -1205,6 +1205,9 @@ FA_TEST(scan_error_in_a_later_window_equals_split_pushes) {
     const Run whole = run_pieces("extxyz", text, {});
     FA_CHECK(!whole.ok);
     FA_CHECK(whole.err.frame == 12001);
+    // The error names the line that decided it: the bare "1" on line 36004 (3 lines a frame, then
+    // "2", "c", "Fe 0 0 0" on 36001 to 36003).
+    FA_CHECK(whole.err.line == 36004);
     FA_CHECK(same_run(run_pieces("extxyz", text, {65536, 131072}), whole));
     FA_CHECK(same_run(run_pieces("extxyz", text, {131071, text.size() - 3}), whole));
 }

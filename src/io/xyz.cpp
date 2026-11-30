@@ -1135,7 +1135,15 @@ Mat3 read_vec_lines(const LineIndex& lines, std::size_t first, std::size_t count
 /// Marks the last kept frame of a file whose trailing frame was cut and dropped
 /// (info["truncated"], as the dump and XDATCAR readers do).
 void mark_truncated(Atoms& atoms) {
+    // Overwrites an existing key (a comment's own "truncated=" is replaced), so one key remains.
     Value::Map info = atoms.info().as_map();
+    for (Value::Item& item : info) {
+        if (item.first == "truncated") {
+            item.second = Value(true);
+            atoms.set_info(Value(std::move(info)));
+            return;
+        }
+    }
     info.emplace_back("truncated", Value(true));
     atoms.set_info(Value(std::move(info)));
 }

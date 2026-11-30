@@ -50,7 +50,7 @@ struct Framing {
                                         const LammpsDumpReadOptions& options,
                                         std::int64_t index);
 [[nodiscard]] Atoms read_xdatcar_ref(std::string_view text, const scan::FrameRef& ref,
-                                     const PoscarReadOptions& options);
+                                     const PoscarReadOptions& options, std::size_t header_base);
 [[nodiscard]] Atoms read_xdatcar_at(std::string_view text, const PoscarReadOptions& options,
                                     std::int64_t index);
 

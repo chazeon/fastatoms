@@ -456,4 +456,56 @@ FA_TEST(xdatcar_blank_species_line_reads_as_vasp4) {
                  "VASP 4 file without a species line") != std::string::npos);
 }
 
+// A fixed-cell header is shared by every frame, so its errors name the same file line whichever
+// frame is read: line 2 (the scale), or 4 after two leading blank lines; CRLF counts once per line.
+FA_TEST(xdatcar_fixed_header_errors_name_the_same_line_for_every_frame) {
+    const std::string header = "title\n0.0\n 4 0 0\n 0 4 0\n 0 0 4\nFe\n1\n";
+    const std::string frame = "Direct configuration=     1\n0.25 0.25 0.25\n";
+    const std::string three = header + frame + frame + frame;
+
+    struct Case {
+        const char* what;
+        std::string text;
+        const char* line;
+    };
+    auto crlf = [](std::string s) {
+        std::string out;
+        for (const char c : s) {
+            if (c == '\n') {
+                out += '\r';
+            }
+            out += c;
+        }
+        return out;
+    };
+    const Case cases[] = {
+        {"plain", three, "line 2:"},
+        {"two leading blanks", "\n\n" + three, "line 4:"},
+        {"CRLF", crlf(three), "line 2:"},
+        {"CRLF, two leading blanks", crlf("\n\n" + three), "line 4:"},
+    };
+    for (const Case& c : cases) {
+        for (std::int64_t k = 0; k < 3; ++k) {
+            const std::string message = error_text([&] { (void)read(c.text, "xdatcar", index_options(k)); });
+            FA_CHECK(message.find(c.line) != std::string::npos);
+        }
+    }
+}
+
+// The truncated flag replaces a comment's own "truncated" key instead of adding a second one.
+FA_TEST(truncated_flag_replaces_a_comment_key_of_the_same_name) {
+    const auto frames = read_all("1\ntruncated=F\nH 0 0 0\n1\nc\nH 0 0", "extxyz");
+    FA_CHECK(frames.size() == 1);
+    if (frames.size() == 1) {
+        std::size_t count = 0;
+        for (const auto& item : frames[0].info().as_map()) {
+            if (item.first == "truncated") {
+                ++count;
+                FA_CHECK(item.second.is_bool() && item.second.as_bool());
+            }
+        }
+        FA_CHECK(count == 1);
+    }
+}
+
 FA_TEST_MAIN()

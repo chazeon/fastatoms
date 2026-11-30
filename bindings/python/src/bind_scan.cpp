@@ -72,12 +72,14 @@ struct PyScanner {
     io::scan::Stream stream;
 };
 
-/// Raises FrameError(name: text) with its `frame` attribute set (None for 0).
+/// Raises FrameError(name: text) with its `frame` and `line` attributes set (None for 0).
 [[noreturn]] void raise_frame_error(const py::object& frame_error, const std::string& name,
-                                    const std::string& text, std::uint32_t frame) {
+                                    const std::string& text, std::uint32_t frame,
+                                    std::uint64_t line = 0) {
     const std::string message = name.empty() ? text : name + ": " + text;
     py::object exc = frame_error(message);
     exc.attr("frame") = frame == 0 ? py::none() : py::object(py::int_(frame));
+    exc.attr("line") = line == 0 ? py::none() : py::object(py::int_(line));
     PyErr_SetObject(frame_error.ptr(), exc.ptr());
     throw py::error_already_set();
 }
@@ -143,7 +145,7 @@ void bind_scan(py::module_& m) {
                 std::vector<io::scan::FrameRef> refs;
                 io::scan::ScanError err;
                 if (!self.stream.push(bytes, final, refs, err)) {
-                    raise_frame_error(frame_error, self.name, err.text, err.frame);
+                    raise_frame_error(frame_error, self.name, err.text, err.frame, err.line);
                 }
                 constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
                 std::vector<double> flat;

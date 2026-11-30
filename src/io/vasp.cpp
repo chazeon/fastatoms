@@ -778,8 +778,11 @@ std::string write_poscar(const Atoms& atoms, const PoscarWriteOptions& options) 
     return out;
 }
 
-Atoms read_xdatcar_frame(std::string_view frame, std::string_view header,
-                         const PoscarReadOptions& options, std::uint64_t first_line) {
+// The frame reader. `header_base` is the 0-based file index of the header's first line, used
+// when the header is given (a fixed-cell frame's governing header).
+static Atoms read_xdatcar_frame_from(std::string_view frame, std::string_view header,
+                                     const PoscarReadOptions& options, std::uint64_t first_line,
+                                     std::size_t header_base) {
     // A BOM at the start of the file is not text (the scanner skips it).
     if (first_line == 1) {
         frame = without_bom(frame);
@@ -793,10 +796,6 @@ Atoms read_xdatcar_frame(std::string_view frame, std::string_view header,
     std::size_t i = 0;
     std::optional<Header> parsed;
     if (!header.empty()) {
-        // A fixed-cell header ends right before the frame, so its first line is the
-        // frame's line minus the header's own line count.
-        const std::size_t lines_in_header = count_terminators(header);
-        const std::size_t header_base = lines_in_header <= file_base ? file_base - lines_in_header : 0;
         parsed = parse_header(Lines(header, util::LineRule::scan), 0, options, false, true,
                               header_base);
     } else {
@@ -840,12 +839,38 @@ Atoms read_xdatcar_frame(std::string_view frame, std::string_view header,
     return make_atoms(h, coords, *cartesian, {});
 }
 
+Atoms read_xdatcar_frame(std::string_view frame, std::string_view header,
+                         const PoscarReadOptions& options, std::uint64_t first_line) {
+    // A header given without its place sits right before the frame: its first line is the
+    // frame's line minus the header's own line count.
+    const std::size_t file_base = static_cast<std::size_t>(first_line) - 1;
+    const std::size_t lines_in_header = count_terminators(header);
+    const std::size_t header_base = lines_in_header <= file_base ? file_base - lines_in_header : 0;
+    return read_xdatcar_frame_from(frame, header, options, first_line, header_base);
+}
+
 std::vector<Atoms> read_xdatcar(std::string_view text, const PoscarReadOptions& options) {
     const detail::Framing framed = detail::scan_frames(text, "xdatcar", "vasp: ");
     std::vector<Atoms> frames;
     frames.reserve(framed.refs.size());
+    // The header of a fixed-cell frame is the governing one; the header offsets only move forward,
+    // so the line of each header is found by counting the line ends since the last one.
+    std::size_t counted_to = 0;
+    std::size_t lines_before = 0;
     for (const scan::FrameRef& ref : framed.refs) {
-        frames.push_back(detail::read_xdatcar_ref(text, ref, options));
+        // Only a fixed-cell frame has a header before its span; a variable-cell header is the span's start.
+        std::size_t header_base = 0;
+        if (ref.has_header && ref.header.start < ref.span.start) {
+            if (ref.header.start >= counted_to) {
+                lines_before += count_terminators(text.substr(counted_to, ref.header.start - counted_to));
+                counted_to = ref.header.start;
+            } else {
+                lines_before = count_terminators(text.substr(0, ref.header.start));
+                counted_to = ref.header.start;
+            }
+            header_base = lines_before;
+        }
+        frames.push_back(detail::read_xdatcar_ref(text, ref, options, header_base));
     }
     // A cut last frame is dropped; the last complete one is marked.
     if (framed.dropped_tail && !frames.empty()) {
@@ -857,7 +882,7 @@ std::vector<Atoms> read_xdatcar(std::string_view text, const PoscarReadOptions& 
 namespace detail {
 
 Atoms read_xdatcar_ref(std::string_view text, const scan::FrameRef& ref,
-                       const PoscarReadOptions& options) {
+                       const PoscarReadOptions& options, std::size_t header_base) {
     if (!ref.has_header) {
         throw FormatError("vasp: XDATCAR frame " + std::to_string(ref.number) + " has no header");
     }
@@ -865,16 +890,21 @@ Atoms read_xdatcar_ref(std::string_view text, const scan::FrameRef& ref,
     // A variable-cell frame has its own header at the start of its span. A fixed-cell
     // frame starts at its configuration line, and its header is the one before it.
     if (ref.header.start >= ref.span.start) {
-        return read_xdatcar_frame(frame, {}, options, ref.first_line);
+        return read_xdatcar_frame_from(frame, {}, options, ref.first_line, 0);
     }
-    return read_xdatcar_frame(frame, span_text(text, ref.header), options, ref.first_line);
+    return read_xdatcar_frame_from(frame, span_text(text, ref.header), options, ref.first_line,
+                                   header_base);
 }
 
 Atoms read_xdatcar_at(std::string_view text, const PoscarReadOptions& options,
                       std::int64_t index) {
     const Framing framed = scan_frames(text, "xdatcar", "vasp: ");
     const std::size_t k = resolve_index(framed.refs.size(), index);
-    Atoms atoms = read_xdatcar_ref(text, framed.refs[k], options);
+    const scan::FrameRef& ref = framed.refs[k];
+    const std::size_t header_base =
+        ref.has_header && ref.header.start < ref.span.start ? count_terminators(text.substr(0, ref.header.start))
+                                                             : 0;
+    Atoms atoms = read_xdatcar_ref(text, ref, options, header_base);
     if (framed.dropped_tail && k + 1 == framed.refs.size()) {
         atoms.info()[std::string("truncated")] = Value(true);
     }
