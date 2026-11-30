@@ -374,6 +374,21 @@ test("sniff names the layout from the first bytes", () => {
   assert.equal(sniff(bytes("1\nc\n"), false), "undecided");
 });
 
+test("Decided 28: a terminated configuration word as the last line is a complete line", () => {
+  const head =
+    "unique labels\n1.0\n  8.4 0.0 0.0\n  0.0 8.4 0.0\n  0.0 0.0 8.4\nMg1 Mg2 Mg3 Mg4 O1 O2 O3 O4\n1 1 1 1 1 1 1 1\n";
+  // Terminated: not XDATCAR evidence. Unterminated, "Direct" or "Direct conf" is a cut prefix.
+  assert.notEqual(sniff(bytes(`${head}Direct\n`), true), "xdatcar");
+  assert.equal(sniff(bytes(`${head}Direct`), true), "xdatcar");
+  assert.equal(sniff(bytes(`${head}Direct conf`), true), "xdatcar");
+  // XDATCAR rows then a terminated "Direct" followed by a row: a short row, an error.
+  const frame = "title\n1.0\n4 0 0\n0 4 0\n0 0 4\nFe O\n1 1\nDirect configuration=     1\n0.25 0.25 0.25\n";
+  assert.throws(
+    () => new Scanner("xdatcar").push(bytes(`${frame}Direct\n0.5 0.5 0.5\n`), true),
+    (error) => error instanceof FrameError && /has a row with 1 fields/.test(error.message),
+  );
+});
+
 test("frameText gives the canonical text of a dump frame", () => {
   const text =
     "ITEM: TIMESTEP\n4\nITEM: NUMBER OF ATOMS\n1\nITEM: BOX BOUNDS pp pp pp\n0 4\n0 4\n0 4\nITEM: ATOMS id x y z\n1 0 0 0\n";

@@ -261,6 +261,33 @@ def test_sniff_names_the_layout_from_the_first_bytes() -> None:
     assert scan.sniff(b"1\nc\n", False) == "undecided"
 
 
+_POSCAR_HEAD = (
+    b"unique labels\n1.0\n  8.4 0.0 0.0\n  0.0 8.4 0.0\n  0.0 0.0 8.4\nMg1 Mg2 Mg3 Mg4 O1 O2 O3 O4\n1 1 1 1 1 1 1 1\n"
+)
+
+
+def test_decided_28_terminated_configuration_word_is_a_complete_line() -> None:
+    # A terminated bare "Direct" as the last line is a complete line, not a cut configuration line.
+    assert scan.sniff(_POSCAR_HEAD + b"Direct\n", True) != "xdatcar"
+    # Unterminated, it is still a cut configuration prefix (so is "Direct conf").
+    assert scan.sniff(_POSCAR_HEAD + b"Direct", True) == "xdatcar"
+    assert scan.sniff(_POSCAR_HEAD + b"Direct conf", True) == "xdatcar"
+
+
+def test_decided_28_xdatcar_rows_then_a_terminated_config_word_follow_the_row_rules() -> None:
+    frame = b"title\n1.0\n4 0 0\n0 4 0\n0 0 4\nFe O\n1 1\n"
+    # Followed by another line, the terminated "Direct" is a short row: an error, not a cut tail.
+    with pytest.raises(fastatoms.FormatError, match="has a row with 1 fields"):
+        fastatoms.read_all(
+            (frame + b"Direct configuration=     1\n0.25 0.25 0.25\nDirect\n0.5 0.5 0.5\n").decode(), "xdatcar"
+        )
+    with pytest.raises(fastatoms.FormatError, match="has a row with 2 fields"):
+        fastatoms.read_all(
+            (frame + b"Direct configuration=     1\n0.25 0.25 0.25\nDirect configuration\n0.5 0.5 0.5\n").decode(),
+            "xdatcar",
+        )
+
+
 def test_format_aliases_name_the_same_layouts() -> None:
     assert scan.Scanner("dump").cursor[4:8] == scan.Scanner("lammps-dump").cursor[4:8]
     assert scan.Scanner("vasp-xdatcar").cursor[4:8] == scan.Scanner("xdatcar").cursor[4:8]

@@ -285,8 +285,10 @@ bool configuration_prefix(const Line& ln) noexcept {
     return is_prefix_of(t, kDirect) || is_prefix_of(t, kCartesian);
 }
 
+// Decided 28: a complete (terminated) line is never a configuration-line prefix. Only an
+// unterminated last line can be cut short, so a terminated bare "Direct" is a complete line.
 bool may_be_configuration(const Line& ln) noexcept {
-    return configuration_line(ln) || configuration_prefix(ln);
+    return configuration_line(ln) || (!ln.terminated && configuration_prefix(ln));
 }
 
 // ---------------------------------------------------------------------------
@@ -534,10 +536,12 @@ bool lattice_prefix(const Line& ln) {
     return true;
 }
 
-/// A configuration line cut by the end of the input (the window's last line).
+/// A configuration line cut by the end of the input (the window's last line). Decided 28:
+/// only an unterminated line is cut, so a complete line that is a configuration word is `no`.
 HeaderMatch::Kind config_cut(const Window& w, std::size_t at, bool at_end) noexcept {
-    return at_end && at + 1 == w.size && configuration_prefix(w[at]) ? HeaderMatch::Kind::prefix
-                                                                       : HeaderMatch::Kind::no;
+    return at_end && at + 1 == w.size && !w[at].terminated && configuration_prefix(w[at])
+               ? HeaderMatch::Kind::prefix
+               : HeaderMatch::Kind::no;
 }
 
 HeaderMatch prefix_match() {

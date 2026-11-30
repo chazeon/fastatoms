@@ -609,4 +609,36 @@ FA_TEST(item21_prefix_heads_are_not_whole_inputs) {
     FA_CHECK(guess_format("", xd, true) == "xdatcar");
 }
 
+// Item 22 (Decided 28): a complete (terminated) last line is never a configuration-line
+// prefix. Only an unterminated last line is cut short, so a terminated bare "Direct" is a
+// complete line: no XDATCAR evidence for sniff, and in the XDATCAR machine a row like any other.
+FA_TEST(item22_terminated_configuration_word_is_a_complete_line) {
+    const std::string head =
+        "unique labels\n1.0\n  8.4 0.0 0.0\n  0.0 8.4 0.0\n  0.0 0.0 8.4\n"
+        "Mg1 Mg2 Mg3 Mg4 O1 O2 O3 O4\n1 1 1 1 1 1 1 1\n";
+    // A POSCAR head ending in a terminated "Direct" line is not an XDATCAR.
+    FA_CHECK(scan::sniff(head + "Direct\n", true) != "xdatcar");
+    // An unterminated "Direct", or "Direct conf", is still a cut configuration prefix.
+    FA_CHECK(scan::sniff(head + "Direct", true) == "xdatcar");
+    FA_CHECK(scan::sniff(head + "Direct conf", true) == "xdatcar");
+
+    // XDATCAR rows followed by a terminated "Direct" or "Direct configuration" line: a
+    // complete line with fewer than three fields, judged as a row. It is an error when a
+    // row follows it, not a silent cut tail.
+    const std::string frame = "title\n1.0\n4 0 0\n0 4 0\n0 0 4\nFe O\n1 1\n";
+    FA_CHECK(error_text([&] {
+                 (void)read_all(frame + "Direct configuration=     1\n0.25 0.25 0.25\nDirect\n0.5 0.5 0.5\n",
+                                "xdatcar");
+             }).find("has a row with 1 fields") != std::string::npos);
+    FA_CHECK(error_text([&] {
+                 (void)read_all(frame + "Direct configuration=     1\n0.25 0.25 0.25\nDirect configuration\n0.5 0.5 0.5\n",
+                                "xdatcar");
+             }).find("has a row with 2 fields") != std::string::npos);
+    // At the end of the input the open frame is cut, as before: its only frame is dropped, so
+    // the input has no complete frame.
+    FA_CHECK(error_text([&] {
+                 (void)read_all(frame + "Direct configuration=     1\n0.25 0.25 0.25\nDirect\n", "xdatcar");
+             }).find("no complete frame") != std::string::npos);
+}
+
 FA_TEST_MAIN()
