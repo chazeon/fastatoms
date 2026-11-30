@@ -1,0 +1,401 @@
+[
+ {
+  "case": "1 XDATCAR n=0: the frame completes at its configuration line (TS differs)",
+  "bytes_b64": "dAoxLjAKNCAwIDAKMCA0IDAKMCAwIDQKMApEaXJlY3QgY29uZmlndXJhdGlvbj0gMQo=",
+  "bytes_repr": "b't\\n1.0\\n4 0 0\\n0 4 0\\n0 0 4\\n0\\nDirect configuration= 1\\n'",
+  "ts": {
+   "error": {
+    "frame": null,
+    "text": "no complete frame"
+   }
+  },
+  "py": {
+   "frames": [
+    {
+     "number": 1,
+     "timestep": null,
+     "start": 0,
+     "end": 50,
+     "canonical": "t\n1.0\n4 0 0\n0 4 0\n0 0 4\n0\nDirect configuration= 1\n"
+    }
+   ],
+   "droppedTail": false
+  },
+  "fastatoms": {
+   "frames": [
+    {
+     "number": 1,
+     "timestep": null,
+     "start": 0,
+     "end": 50,
+     "canonical": "t\n1.0\n4 0 0\n0 4 0\n0 0 4\n0\nDirect configuration= 1\n"
+    }
+   ],
+   "droppedTail": false
+  }
+ },
+ {
+  "case": "2a real prefix: 1.1. (extxyz comment with a POSCAR-like sniff prefix)",
+  "bytes_b64": "MAoxLjEu",
+  "bytes_repr": "b'0\\n1.1.'",
+  "ts": {
+   "error": {
+    "frame": null,
+    "text": "no complete frame"
+   }
+  },
+  "py": {
+   "frames": [
+    {
+     "number": 1,
+     "timestep": null,
+     "start": 0,
+     "end": 6,
+     "canonical": "0\n1.1.\n"
+    }
+   ],
+   "droppedTail": false
+  },
+  "fastatoms": {
+   "frames": [
+    {
+     "number": 1,
+     "timestep": null,
+     "start": 0,
+     "end": 6,
+     "canonical": "0\n1.1.\n"
+    }
+   ],
+   "droppedTail": false
+  }
+ },
+ {
+  "case": "2b real prefix: 0.10.1",
+  "bytes_b64": "MAowLjEwLjE=",
+  "bytes_repr": "b'0\\n0.10.1'",
+  "ts": {
+   "error": {
+    "frame": null,
+    "text": "no complete frame"
+   }
+  },
+  "py": {
+   "frames": [
+    {
+     "number": 1,
+     "timestep": null,
+     "start": 0,
+     "end": 8,
+     "canonical": "0\n0.10.1\n"
+    }
+   ],
+   "droppedTail": false
+  },
+  "fastatoms": {
+   "frames": [
+    {
+     "number": 1,
+     "timestep": null,
+     "start": 0,
+     "end": 8,
+     "canonical": "0\n0.10.1\n"
+    }
+   ],
+   "droppedTail": false
+  }
+ },
+ {
+  "case": "2c real prefix: D",
+  "bytes_b64": "MApE",
+  "bytes_repr": "b'0\\nD'",
+  "ts": {
+   "error": {
+    "frame": null,
+    "text": "no complete frame"
+   }
+  },
+  "py": {
+   "frames": [
+    {
+     "number": 1,
+     "timestep": null,
+     "start": 0,
+     "end": 3,
+     "canonical": "0\nD\n"
+    }
+   ],
+   "droppedTail": false
+  },
+  "fastatoms": {
+   "frames": [
+    {
+     "number": 1,
+     "timestep": null,
+     "start": 0,
+     "end": 3,
+     "canonical": "0\nD\n"
+    }
+   ],
+   "droppedTail": false
+  }
+ },
+ {
+  "case": "3 D': XDATCAR rows, then an unterminated C after an incomplete frame",
+  "bytes_b64": "dAoxLjAKNCAwIDAKMCA0IDAKMCAwIDQKMgpEaXJlY3QgY29uZmlndXJhdGlvbj0gMQowIDAgMAowLjUgMC41IDAuNQpEaXJlY3QgY29uZmlndXJhdGlvbj0gMgpD",
+  "bytes_repr": "b't\\n1.0\\n4 0 0\\n0 4 0\\n0 0 4\\n2\\nDirect configuration= 1\\n0 0 0\\n0.5 0.5 0.5\\nDirect configuration= 2\\nC'",
+  "ts": {
+   "frames": [
+    {
+     "number": 1,
+     "timestep": null,
+     "start": 0,
+     "end": 68,
+     "canonical": "t\n1.0\n4 0 0\n0 4 0\n0 0 4\n2\nDirect configuration= 1\n0 0 0\n0.5 0.5 0.5\n"
+    }
+   ],
+   "droppedTail": true
+  },
+  "py": {
+   "error": {
+    "frame": 2,
+    "text": "frame 2 is cut short, but only the last frame may be"
+   }
+  },
+  "fastatoms": {
+   "error": {
+    "frame": 2,
+    "text": "case: frame 2 is cut short, but only the last frame may be"
+   }
+  }
+ },
+ {
+  "case": "4 header range: header ends after the counts terminator (fastatoms) or at content end (TS)",
+  "bytes_b64": "dAoxLjAKNCAwIDAKMCA0IDAKMCAwIDQKRmUKMQpEaXJlY3QgY29uZmlndXJhdGlvbj0gMQowIDAgMAo=",
+  "bytes_repr": "b't\\n1.0\\n4 0 0\\n0 4 0\\n0 0 4\\nFe\\n1\\nDirect configuration= 1\\n0 0 0\\n'",
+  "ts": [
+   [
+    1,
+    0,
+    59,
+    [
+     0,
+     28
+    ]
+   ]
+  ],
+  "py": [
+   [
+    1,
+    0,
+    59,
+    [
+     0,
+     29
+    ]
+   ]
+  ],
+  "fastatoms": [
+   [
+    1,
+    0,
+    59,
+    [
+     0,
+     29
+    ]
+   ]
+  ]
+ },
+ {
+  "case": "a gemmy Python errors on an unterminated line where TS and fastatoms do not",
+  "bytes_b64": "MAoKaQ==",
+  "bytes_repr": "b'0\\n\\ni'",
+  "ts": {
+   "frames": [
+    {
+     "number": 1,
+     "timestep": null,
+     "start": 0,
+     "end": 3,
+     "canonical": "0\n\n"
+    }
+   ],
+   "droppedTail": true
+  },
+  "py": {
+   "error": {
+    "frame": 2,
+    "text": "frame 2 should start with an atom count"
+   }
+  },
+  "fastatoms": {
+   "frames": [
+    {
+     "number": 1,
+     "timestep": null,
+     "start": 0,
+     "end": 3,
+     "canonical": "0\n\n"
+    }
+   ],
+   "droppedTail": true
+  }
+ },
+ {
+  "case": "b gemmy Python rejects a VASP 5 species line of real-looking names",
+  "bytes_b64": "dAoxLjAKNCAwIDAKMCA0IDAKMCAwIDQKMS4wCjEKRGlyZWN0IGNvbmZpZ3VyYXRpb249IDEKMCAwIDAK",
+  "bytes_repr": "b't\\n1.0\\n4 0 0\\n0 4 0\\n0 0 4\\n1.0\\n1\\nDirect configuration= 1\\n0 0 0\\n'",
+  "ts": {
+   "frames": [
+    {
+     "number": 1,
+     "timestep": null,
+     "start": 0,
+     "end": 60,
+     "canonical": "t\n1.0\n4 0 0\n0 4 0\n0 0 4\n1.0\n1\nDirect configuration= 1\n0 0 0\n"
+    }
+   ],
+   "droppedTail": false
+  },
+  "py": {
+   "error": {
+    "frame": null,
+    "text": "no complete frame"
+   }
+  },
+  "fastatoms": {
+   "frames": [
+    {
+     "number": 1,
+     "timestep": null,
+     "start": 0,
+     "end": 60,
+     "canonical": "t\n1.0\n4 0 0\n0 4 0\n0 0 4\n1.0\n1\nDirect configuration= 1\n0 0 0\n"
+    }
+   ],
+   "droppedTail": false
+  }
+ },
+ {
+  "case": "c gemmy Python rejects VEC3D as a VEC line",
+  "bytes_b64": "MQpjCkZlIDAgMCAwClZFQzNEIDAgMCAxCg==",
+  "bytes_repr": "b'1\\nc\\nFe 0 0 0\\nVEC3D 0 0 1\\n'",
+  "ts": {
+   "frames": [
+    {
+     "number": 1,
+     "timestep": null,
+     "start": 0,
+     "end": 25,
+     "canonical": "1\nc\nFe 0 0 0\nVEC3D 0 0 1\n"
+    }
+   ],
+   "droppedTail": false
+  },
+  "py": {
+   "error": {
+    "frame": 2,
+    "text": "frame 2 should start with an atom count"
+   }
+  },
+  "fastatoms": {
+   "frames": [
+    {
+     "number": 1,
+     "timestep": null,
+     "start": 0,
+     "end": 25,
+     "canonical": "1\nc\nFe 0 0 0\nVEC3D 0 0 1\n"
+    }
+   ],
+   "droppedTail": false
+  }
+ },
+ {
+  "case": "other 1: TS errors on an unterminated non-configuration line after a complete XDATCAR frame (E)",
+  "bytes_b64": "dAoxLjAKNCAwIDAKMCA0IDAKMCAwIDQKMQpEaXJlY3QgY29uZmlndXJhdGlvbj0gMQowIDAgMApF",
+  "bytes_repr": "b't\\n1.0\\n4 0 0\\n0 4 0\\n0 0 4\\n1\\nDirect configuration= 1\\n0 0 0\\nE'",
+  "ts": {
+   "error": {
+    "frame": 1,
+    "text": "frame 1 is cut short, but only the last frame may be"
+   }
+  },
+  "py": {
+   "frames": [
+    {
+     "number": 1,
+     "timestep": null,
+     "start": 0,
+     "end": 56,
+     "canonical": "t\n1.0\n4 0 0\n0 4 0\n0 0 4\n1\nDirect configuration= 1\n0 0 0\n"
+    }
+   ],
+   "droppedTail": true
+  },
+  "fastatoms": {
+   "frames": [
+    {
+     "number": 1,
+     "timestep": null,
+     "start": 0,
+     "end": 56,
+     "canonical": "t\n1.0\n4 0 0\n0 4 0\n0 0 4\n1\nDirect configuration= 1\n0 0 0\n"
+    }
+   ],
+   "droppedTail": true
+  }
+ },
+ {
+  "case": "other 2: zero-atom XDATCAR frame whose configuration line is a bare 'Direct configuration=': Python does not complete it, fastatoms does (TS does not complete it either, case 1)",
+  "bytes_b64": "dAoxLjAKNCAwIDAKMCA0IDAKMCAwIDQKMApEaXJlY3QgY29uZmlndXJhdGlvbj0K",
+  "bytes_repr": "b't\\n1.0\\n4 0 0\\n0 4 0\\n0 0 4\\n0\\nDirect configuration=\\n'",
+  "ts": {
+   "error": {
+    "frame": null,
+    "text": "no complete frame"
+   }
+  },
+  "py": {
+   "error": {
+    "frame": null,
+    "text": "no complete frame"
+   }
+  },
+  "fastatoms": {
+   "frames": [
+    {
+     "number": 1,
+     "timestep": null,
+     "start": 0,
+     "end": 48,
+     "canonical": "t\n1.0\n4 0 0\n0 4 0\n0 0 4\n0\nDirect configuration=\n"
+    }
+   ],
+   "droppedTail": false
+  }
+ },
+ {
+  "case": "other 3: Python sniffs extxyz for a blank-led XDATCAR-shaped header (TS and fastatoms: no complete frame)",
+  "bytes_b64": "CjAKNCAwIDAKMCA0IDAKMCAwIDQKCg==",
+  "bytes_repr": "b'\\n0\\n4 0 0\\n0 4 0\\n0 0 4\\n\\n'",
+  "ts": {
+   "error": {
+    "frame": null,
+    "text": "no complete frame"
+   }
+  },
+  "py": {
+   "error": {
+    "frame": 2,
+    "text": "frame 2 should start with an atom count"
+   }
+  },
+  "fastatoms": {
+   "error": {
+    "frame": null,
+    "text": "case: no complete frame"
+   }
+  }
+ }
+]
