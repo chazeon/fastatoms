@@ -311,11 +311,15 @@ Header parse_header(const Lines& lines, std::size_t first, const PoscarReadOptio
     // Line 6 is either the VASP 5 species line or the VASP 4 counts line.
     std::size_t counts_at = first + 5;
     const Tokens line5 = code(line_at_base(base, lines, counts_at, "species or counts line"));
-    if (line5.empty()) {
-        fail_at(counts_at, "blank line where the species or counts line is expected");
-    }
     Tokens labels;
-    if (!parse_integer(line5[0])) {
+    if (line5.empty()) {
+        // XDATCAR (strict): a blank species line is no species line. The canonical text drops
+        // it, so the counts follow at line 6 and the species come from the comment line.
+        if (!strict) {
+            fail_at(counts_at, "blank line where the species or counts line is expected");
+        }
+        counts_at = first + 6;
+    } else if (!parse_integer(line5[0])) {
         labels = line5;
         counts_at = first + 6;
     }

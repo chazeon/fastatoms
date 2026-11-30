@@ -934,27 +934,59 @@ FA_TEST(scan_frame_text_refuses_a_ref_of_another_layout) {
 
 FA_TEST(scan_xdatcar_a_whole_configuration_line_where_a_row_is_expected_is_a_cut) {
     // The frame has two atoms and one row before a configuration line: the frame is cut short, at
-    // frame 1, whether the last line is whole or cut short ("Direct c").
+    // frame 1, when the line is whole (Decided 6, 25).
     const std::string head = "Fe\n1.0\n1 0 0\n0 1 0\n0 0 1\nFe\n2\n";
-    const std::string whole = head + "Direct configuration=     1\n0 0 0\nDirect configuration=     2";
-    const std::string cut = head + "Direct configuration=     1\n0 0 0\nDirect c";
-    for (const std::string* input : {&whole, &cut}) {
+    const std::string whole = head + "Direct configuration=     1\n0 0 0\nDirect configuration=     2\n";
+    std::vector<FrameRef> refs;
+    ScanError err;
+    Scanner scanner("xdatcar");
+    FA_CHECK(!scanner.push(whole, true, refs, err));
+    FA_CHECK(refs.empty());
+    FA_CHECK(err.frame == 1);
+    FA_CHECK(err.text == "frame 1 is cut short, but only the last frame may be");
+
+    // A configuration-line prefix that runs to the end ("Direct c") is the cut tail (Decided 25):
+    // the incomplete frame is dropped, and no error is raised.
+    const std::string complete = "Fe\n1.0\n1 0 0\n0 1 0\n0 0 1\nFe\n1\nDirect configuration=     1\n0 0 0\n";
+    const std::string cut = complete + head + "Direct configuration=     2\n0 0 0\nDirect c";
+    std::vector<FrameRef> cut_refs;
+    ScanError cut_err;
+    Scanner cut_scanner("xdatcar");
+    FA_CHECK(cut_scanner.push(cut, true, cut_refs, cut_err));
+    FA_CHECK(cut_refs.size() == 1);
+    FA_CHECK(cut_scanner.end().dropped_tail);
+}
+
+FA_TEST(scan_xdatcar_an_unterminated_configuration_line_in_rows_is_the_cut_tail) {
+    // Decided 25: an unterminated configuration line where rows are expected runs to the end of the
+    // file (whole or cut short): the incomplete frame is dropped, no error. Only a terminated whole
+    // configuration line is the cut-middle error.
+    const std::string head = "Fe\n1.0\n1 0 0\n0 1 0\n0 0 1\nFe\n1\nDirect configuration=     1\n0 0 0\n";
+    const std::string partial = head + "Fe\n1.0\n1 0 0\n0 1 0\n0 0 1\nFe\n2\nDirect configuration=     2\n0 0 0\n";
+    for (const std::string& tail : {std::string("Direct configuration=     2"), std::string("C "),
+                                    std::string("Cartesian configuration=")}) {
         std::vector<FrameRef> refs;
         ScanError err;
         Scanner scanner("xdatcar");
-        FA_CHECK(!scanner.push(*input, true, refs, err));
-        FA_CHECK(refs.empty());
-        FA_CHECK(err.frame == 1);
-        FA_CHECK(err.text == "frame 1 is cut short, but only the last frame may be");
+        FA_CHECK(scanner.push(partial + tail, true, refs, err));
+        FA_CHECK(refs.size() == 1);
+        FA_CHECK(scanner.end().dropped_tail);
     }
+    // The same whole line terminated is the cut-middle error.
+    const std::string terminated = partial + "Direct configuration=     3\n";
+    std::vector<FrameRef> refs;
+    ScanError err;
+    Scanner scanner("xdatcar");
+    FA_CHECK(!scanner.push(terminated, true, refs, err));
+    FA_CHECK(err.text == "frame 2 is cut short, but only the last frame may be");
 }
 
 FA_TEST(scan_xdatcar_a_whole_configuration_line_in_row_position_cuts_a_later_frame) {
-    // Frame 1 is complete; frame 2 has one of its two rows, then a whole configuration line, which
-    // is the cut-middle error at frame 2 and never a silent drop.
+    // Frame 1 is complete; frame 2 has one of its two rows, then a terminated whole configuration
+    // line: the cut-middle error at frame 2 (Decided 25: only a terminated whole line is).
     const std::string input = "Fe\n1.0\n1 0 0\n0 1 0\n0 0 1\nFe\n2\n"
                               "Direct configuration=     1\n0 0 0\n0 0 1\n"
-                              "Direct configuration=     2\n0 0 0\nDirect configuration=     3";
+                              "Direct configuration=     2\n0 0 0\nDirect configuration=     3\n";
     std::vector<FrameRef> refs;
     ScanError err;
     Scanner scanner("xdatcar");

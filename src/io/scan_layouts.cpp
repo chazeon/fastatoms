@@ -1657,19 +1657,22 @@ private:
 
     void xdat_rows(const Window& w, bool at_end, Sink& sink) {
         const Line& ln = w[0];
-        if (!ln.terminated) {
-            // Decided 24, D': a configuration line at the end, whole or cut short, opens a frame as a full
-            // configuration line would, so the incomplete frame before it is the cut-middle error. A whole
-            // configuration line is never an atom row.
-            if (may_be_configuration(ln)) {
-                frame_fault(log_.count, " is cut short, but only the last frame may be");
-            }
-            xdat_unterminated_row(ln, sink);
+        // Decided 6 and 25: a whole header or a whole configuration line where rows are expected is
+        // the cut-middle error. A header prefix, or a configuration-line prefix, that runs to the end
+        // of the file is the cut tail: the incomplete frame is dropped (droppedTail), no error.
+        const HeaderMatch::Kind kind = match_header(w, at_end).kind;
+        if (kind == HeaderMatch::Kind::yes || (ln.terminated && configuration_line(ln))) {
+            frame_fault(log_.count, " is cut short, but only the last frame may be");
+        }
+        // Decided 25: a header prefix, or an unterminated configuration line (whole or cut short), runs to
+        // the end of the file: it is never an atom row, and the incomplete frame is dropped.
+        if (kind == HeaderMatch::Kind::prefix || (!ln.terminated && may_be_configuration(ln))) {
+            xdat_.kind = kXdatTailcut;
             return;
         }
-        // Decided 6: a header or configuration line where rows are expected is the cut-middle error.
-        if (match_header(w, at_end).kind != HeaderMatch::Kind::no || configuration_line(ln)) {
-            frame_fault(log_.count, " is cut short, but only the last frame may be");
+        if (!ln.terminated) {
+            xdat_unterminated_row(ln, sink);
+            return;
         }
         if (blank(ln)) {
             return;
@@ -1711,8 +1714,11 @@ private:
         if (blank(ln)) {
             return;
         }
-        // T1: an unterminated line that begins no header is the clipped start of a frame.
-        if (!ln.terminated) {
+        // T1, Decided 26: a line that begins no header is the clipped start of a frame when it is
+        // unterminated, or when it is the input's last line (no lookahead): it begins a cut frame.
+        // A surplus row with another line after it is the error.
+        const bool last_line = at_end && w.size == 1;
+        if (!ln.terminated || last_line) {
             log_.begin(sink, ln);
             xdat_.kind = kXdatTailcut;
             return;

@@ -285,9 +285,14 @@ FA_TEST(item16_blank_xdatcar_row_is_skipped) {
 
 // Item 17: text after the last XDATCAR frame's rows is an error, not dropped.
 FA_TEST(item17_trailing_junk_after_the_last_xdatcar_frame_is_an_error) {
-    const std::string text = xdatcar_one("Direct configuration=     1") + "junk\n";
+    // Two surplus lines are the error (the spec's surplus row, U-A4-R-c-xdatcar-surplus-row).
+    const std::string text = xdatcar_one("Direct configuration=     1") + "junk\nmore\n";
     FA_CHECK(error_text([&] { (void)read_all(text, "xdatcar"); }).find(
                  "frame 1 has more atom rows than its counts line gives (1)") != std::string::npos);
+    // A single last line begins a cut frame, not an error (Decided 26): frame 1 is read, flagged.
+    const auto frames = read_all(xdatcar_one("Direct configuration=     1") + "junk\n", "xdatcar");
+    FA_CHECK(frames.size() == 1);
+    FA_CHECK(frames.empty() || frames[0].info().find("truncated") != nullptr);
 }
 
 // Item 18: a blank XDATCAR title after a frame starts a header (R19a), so the frame
@@ -431,6 +436,24 @@ FA_TEST(plain_xyz_framing_follows_properties_widths) {
                  (void)read_all("1\nProperties=species:S:1:pos:R:3:x:R:2\nFe 0 0 0\n", "xyz");
              }) == "xyz: no complete frame");
     FA_CHECK(read_all("1\nProperties=species:S:1:pos:R:3:x:R:2\nFe 0 0 0 1 2\n", "xyz").size() == 1);
+}
+
+// A blank species line at h+5 is no species line: the canonical text drops it, so the frame
+// reads as VASP 4, with its elements from the title (as VASP 4 files do).
+FA_TEST(xdatcar_blank_species_line_reads_as_vasp4) {
+    const std::string text =
+        "Fe\n1.0\n4.0 0.0 0.0\n0.0 4.0 0.0\n0.0 0.0 4.0\n\n1\nDirect configuration=     1\n0.5 0.5 0.5\n";
+    const auto frames = read_all(text, "xdatcar");
+    FA_CHECK(frames.size() == 1);
+    if (frames.size() == 1) {
+        FA_CHECK(frames[0].symbol(0) == "Fe");
+        FA_CHECK(frames[0].string_array("labels") == std::vector<std::string>{"Fe"});
+    }
+    // A title that names no element is the VASP 4 unknown-element error.
+    const std::string bad = "Qq\n1.0\n4.0 0.0 0.0\n0.0 4.0 0.0\n0.0 0.0 4.0\n\n1\n"
+                            "Direct configuration=     1\n0.5 0.5 0.5\n";
+    FA_CHECK(error_text([&] { (void)read_all(bad, "xdatcar"); }).find(
+                 "VASP 4 file without a species line") != std::string::npos);
 }
 
 FA_TEST_MAIN()
