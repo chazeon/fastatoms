@@ -616,14 +616,15 @@ FA_TEST(xdatcar_write_rejects_a_comment_that_reads_as_a_configuration_line) {
     FA_CHECK_THROWS(fastatoms::io::write_xdatcar(frames, options), FormatError);
 }
 
-// A comment from info that reads as a configuration line is ignored, not an error.
-FA_TEST(xdatcar_write_falls_back_from_a_configuration_comment_in_info) {
+// A comment from info that is `configuration=N` is not a configuration line (the
+// spec's S4 needs `Direct configuration=` or `Cartesian configuration=`), so it is
+// written as the title and reads back. It used to fall back to the species line.
+FA_TEST(xdatcar_write_keeps_a_configuration_like_comment_in_info) {
     const auto frames = fastatoms::io::read_xdatcar(fixture("XDATCAR_variable"));
     std::vector<Atoms> tagged = frames;
     tagged[0].info()["comment"] = fastatoms::Value(std::string("configuration=3"));
     const std::string text = fastatoms::io::write_xdatcar(tagged);
-    FA_CHECK(text.substr(0, text.find('\n')) == "Fe O");  // the species line
-    FA_CHECK(text.find("configuration=3") == std::string::npos);
+    FA_CHECK(text.substr(0, text.find('\n')) == "configuration=3");
     check_same_frames(fastatoms::io::read_xdatcar(text), frames);
 }
 
@@ -1015,7 +1016,9 @@ Cartesian
 
 // The comment may contain "configuration"; only configuration lines count.
 FA_TEST(xdatcar_configuration_line_matching) {
-    const std::string fixed = R"(my configuration test
+    // The configuration line is matched exactly (S4): `direct configuration=` in
+    // lower case is not one, so a frame with it has no configuration line.
+    const std::string lower = R"(my configuration test
 1.0
 3 0 0
 0 3 0
@@ -1023,6 +1026,19 @@ FA_TEST(xdatcar_configuration_line_matching) {
 Fe O
 1 1
 direct configuration=     1
+0.0 0.0 0.0
+0.5 0.5 0.5
+)";
+    FA_CHECK_THROWS(fastatoms::io::read_xdatcar(lower), FormatError);
+
+    const std::string fixed = R"(my configuration test
+1.0
+3 0 0
+0 3 0
+0 0 3
+Fe O
+1 1
+Direct configuration=     1
 0.0 0.0 0.0
 0.5 0.5 0.5
 Direct configuration=     2
@@ -1188,8 +1204,10 @@ Fe O
 Direct configuration=     1
 0.0 0.0 0.0
 )";
+    // The counts need more rows than the input has, so the frame never completes: the
+    // scanner's no-complete-frame error, with no allocation from the counts.
     const std::string message = format_error([&] { (void)fastatoms::io::read_xdatcar(text); });
-    FA_CHECK(message.find("line 7") != std::string::npos);
+    FA_CHECK(message.find("no complete frame") != std::string::npos);
 }
 
 FA_TEST_MAIN()

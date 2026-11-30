@@ -32,7 +32,8 @@ extract_errors() {
     awk '
         /^In file included from / { inc = inc $0 "\n"; next }
         inc != "" && /^ +from / { inc = inc $0 "\n"; next }
-        /error|Error|undefined reference|fatal|FAIL|Failed|\*\*\*Exception/ {
+        # node --test marks a failing test "not ok" and "✖" and gives "expected"/"actual" values.
+        /error|Error|undefined reference|fatal|FAIL|Failed|\*\*\*Exception|not ok|✖|expected|actual/ {
             printf "%s", inc; inc = ""
             print; want = 1; next
         }

@@ -77,8 +77,10 @@ FA_TEST(multi_frame_with_blank_lines) {
     FA_CHECK(frames[0].info()["comment"].as_string() == "step 1");
     FA_CHECK(frames[2].info()["comment"].as_string() == "step 3");
     FA_CHECK_CLOSE(frames[1].position(1).z, 0.80, 1e-12);
-    FA_CHECK(read_xyz("").empty());
-    FA_CHECK(read_xyz("\n\n  \n").empty());
+    // A file with no complete frame is an error, as the scanner's contract says (the
+    // spec's Decided 9): it was an empty list before the reader switch.
+    FA_CHECK(error_of("").find("no complete frame") != std::string::npos);
+    FA_CHECK(error_of("\n\n  \n").find("no complete frame") != std::string::npos);
 }
 
 FA_TEST(extxyz_lattice_defaults_to_periodic) {
@@ -382,13 +384,17 @@ FA_TEST(vec_lines_give_the_cell) {
 }
 
 FA_TEST(malformed_input_is_rejected_with_line_numbers) {
-    FA_CHECK(error_of("abc\ncomment\nH 0 0 0\n").find("line 1") != std::string::npos);
-    FA_CHECK(error_of("3\nc\nH 0 0 0\nH 0 0 0\n").find("line 1") != std::string::npos);
-    FA_CHECK(error_of("1\n").find("line 1") != std::string::npos);
+    // Framing errors carry the scanner's text, which names frames, not lines. A frame
+    // that is cut at the end of the input has no complete frame (item 5, item 8).
+    FA_CHECK(error_of("abc\ncomment\nH 0 0 0\n").find("no complete frame") != std::string::npos);
+    FA_CHECK(error_of("3\nc\nH 0 0 0\nH 0 0 0\n").find("no complete frame") != std::string::npos);
+    FA_CHECK(error_of("1\n").find("no complete frame") != std::string::npos);
+    // Per-frame errors keep their line numbers.
     FA_CHECK(error_of("1\nc\nQq 0 0 0\n").find("line 3") != std::string::npos);
     FA_CHECK(error_of("1\nc\nH 0 x 0\n").find("line 3") != std::string::npos);
-    FA_CHECK(error_of("1\nc\nH 0\n").find("line 3") != std::string::npos);
-    FA_CHECK(error_of("2\nc\nH 0 0 0\n\nH 1 1 1\n").find("line 4") != std::string::npos);
+    FA_CHECK(error_of("1\nc\nH 0\n").find("no complete frame") != std::string::npos);
+    // A blank row is skipped (item 4), so this frame has two atoms.
+    FA_CHECK(read_xyz("2\nc\nH 0 0 0\n\nH 1 1 1\n").front().size() == 2);
     FA_CHECK(error_of("1\nProperties=species:S:1:pos:Q:3\nH 0 0 0\n").find("line 2") !=
              std::string::npos);
     FA_CHECK(error_of("1\nProperties=pos:R:3\nH 0 0 0\n").find("line 2") != std::string::npos);
@@ -547,7 +553,8 @@ FA_TEST(extxyz_property_widths_cannot_wrap) {
     }
     spec += ":last:R:967296";
     FA_CHECK_THROWS(read_xyz("1\nProperties=" + spec + "\nH 0 0 0\n"), FormatError);
-    FA_CHECK(error_of("1\nProperties=" + spec + "\nH 0 0 0\n").find("per atom") !=
+    // The row cannot hold that many columns, so the frame is cut: no complete frame.
+    FA_CHECK(error_of("1\nProperties=" + spec + "\nH 0 0 0\n").find("no complete frame") !=
              std::string::npos);
 
     // A line of the declared length is still what the reader needs; a short one is rejected.
@@ -561,7 +568,7 @@ FA_TEST(atom_count_beyond_the_text_is_rejected) {
     // 2^32 + 1 atoms with one row: the count must not narrow to one atom.
     FA_CHECK_THROWS(read_xyz("4294967297\nc\nH 0 0 0\n"), FormatError);
     FA_CHECK_THROWS(read_xyz("18446744073709551615\nc\nH 0 0 0\n"), FormatError);
-    FA_CHECK(error_of("3\nc\nH 0 0 0\n").find("line 1") != std::string::npos);
+    FA_CHECK(error_of("3\nc\nH 0 0 0\n").find("no complete frame") != std::string::npos);
     FA_CHECK(read_xyz("1\nc\nH 0 0 0\n").front().size() == 1);
     FA_CHECK(read_xyz("0\nc\n").front().size() == 0);
 }

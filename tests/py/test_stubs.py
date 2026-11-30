@@ -48,6 +48,7 @@ def _public_api(stub_text_by_prefix: dict[str, str]) -> dict[str, tuple[str, ...
         _walk(ast.parse(text).body, prefix, api)
     # The submodule itself is a namespace, not a member.
     api.pop("symmetry", None)
+    api.pop("scan", None)
     return api
 
 
@@ -62,6 +63,7 @@ def _generate(tmp: Path) -> dict[str, str]:
     return {
         "": (pkg / "__init__.pyi").read_text(),
         "symmetry.": (pkg / "symmetry.pyi").read_text(),
+        "scan.": (pkg / "scan.pyi").read_text(),
     }
 
 
@@ -76,12 +78,13 @@ def test_committed_stub_matches_the_built_module(tmp_path: Path) -> None:
     committed = _public_api({"": COMMITTED.read_text()})
     # The committed nested namespace is `symmetry.X`; the generated file is a module
     # with the same members, so both sides already use the same prefix.
-    committed_sym = {k: v for k, v in committed.items() if k.startswith("symmetry.")}
-    generated_sym = {k: v for k, v in generated.items() if k.startswith("symmetry.")}
     assert set(committed) == set(generated), (
         f"names only in committed: {sorted(set(committed) - set(generated))}; "
         f"names only in generated: {sorted(set(generated) - set(committed))}"
     )
-    assert committed_sym == generated_sym
+    for prefix in ("symmetry.", "scan."):
+        committed_sub = {k: v for k, v in committed.items() if k.startswith(prefix)}
+        generated_sub = {k: v for k, v in generated.items() if k.startswith(prefix)}
+        assert committed_sub == generated_sub, prefix
     for name, params in generated.items():
         assert committed[name] == params, f"parameters differ for {name}"

@@ -82,6 +82,17 @@ internals, `tests/`, private helpers) may change at any time.
   caller's choice.
 - `fastatoms.FormatError` (a `ValueError`) for every malformed or unsupported
   input.
+- `fastatoms.scan.Scanner(format, cursor=None, name=None)`: a resumable frame scanner.
+  `push(data, final)` takes bytes or a memoryview of any size (itemsize 1) and returns the
+  frames they complete as an `(m, 7)` float64 array: `number`, `start`, `end`, `timestep`
+  (NaN when none), the header's `start` and `end` (-1 when none), and `first_line`. Offsets
+  count from the start of the input, a BOM included. A frame still open at the final push
+  is dropped; `end()` returns `{"dropped_tail": bool, "frames": int}` after that push.
+  `cursor` is the state as 72 bytes; pass it to a new `Scanner` and feed it from the
+  cursor's offset on. Every scanner error raises `fastatoms.FrameError` (a `ValueError`):
+  a framing error, an unknown format, a bad cursor, or `end()` before the final push. Its
+  `frame` names the frame, `None` for none, and `name` is prepended to the message. The
+  format `"lines-test"` exists only in test builds (`FASTATOMS_SCAN_TEST_FORMAT`).
 - Deliberate differences from ASE are listed in `tests/py/test_formats.py`
   (`DELIBERATE_DIFFERENCES`) and asserted by the test suite.
 
@@ -101,6 +112,8 @@ internals, `tests/`, private helpers) may change at any time.
   `FASTATOMS_WITH_SYMMETRY`): `get_symmetry_dataset` (spglib's attribute names),
   `standardize_cell`, `find_primitive`, `niggli_reduce`, `analyse`,
   `space_group_number` and `space_group_symbol`.
+- `scan` (`fastatoms.scan`): the frame scanner above, bound as `Scanner`, with
+  `FrameError` exported at the top level.
 - `neighbor_list(quantities, atoms, cutoff)`, present when the core is built with
   `FASTATOMS_WITH_NEIGHBORS`. It returns a tuple in the order requested, like
   `ase.neighborlist.neighbor_list`.

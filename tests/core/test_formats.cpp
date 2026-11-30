@@ -1,11 +1,16 @@
 // SPDX-License-Identifier: MIT
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
+#include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
+#include <vector>
 
 #include "fastatoms/core/atoms.hpp"
 #include "fastatoms/io/format.hpp"
+#include "fastatoms/util/line_index.hpp"
 #include "testing.hpp"
 
 using namespace fastatoms;
@@ -61,9 +66,11 @@ FA_TEST(guess_format_content_and_precedence) {
     if (have("extxyz")) {
         FA_CHECK(guess_format("", xyz) == "extxyz");
         FA_CHECK(guess_format("", "2\n# c\n  H 0 0 0 1\n") == "extxyz");
-        // An unknown label, or a non-numeric coordinate, is not XYZ.
-        FA_CHECK(guess_format("", "1\n\nQq 0 0 0\n").empty());
-        FA_CHECK(guess_format("", "1\n\nH 0 x 0\n").empty());
+        // Content is sniffed by the scanner (the spec's "Format by content"): a count
+        // line and a comment line make extended XYZ. Whether the rows parse is the
+        // reader's business, not the guess's.
+        FA_CHECK(guess_format("", "1\n\nQq 0 0 0\n") == "extxyz");
+        FA_CHECK(guess_format("", "1\n\nH 0 x 0\n") == "extxyz");
         // A named file with an unknown extension is not sniffed, as in ASE.
         FA_CHECK(guess_format("notes.txt", xyz).empty());
         FA_CHECK(guess_format("traj.xyz", xyz) == "extxyz");
@@ -186,6 +193,96 @@ FA_TEST(write_all_frames) {
         FA_CHECK(read_all(write_all({a}, "vasp"), "vasp").size() == 1);
     }
     FA_CHECK_THROWS(write_all({}, "extxyz"), FormatError);
+}
+
+namespace {
+
+/// The lines as copies, for comparing with expected values.
+std::vector<std::string> lines_text(const util::LineIndex& index) {
+    std::vector<std::string> out;
+    for (std::size_t i = 0; i < index.size(); ++i) {
+        out.emplace_back(index[i]);
+    }
+    return out;
+}
+
+}  // namespace
+
+FA_TEST(line_index_legacy_rule) {
+    using util::LineIndex;
+    using util::LineRule;
+    const std::vector<std::string> lf{"a", "b"};
+    FA_CHECK(lines_text(LineIndex("a\nb\n")) == lf);
+    FA_CHECK(lines_text(LineIndex("a\nb")) == lf);
+    FA_CHECK(lines_text(LineIndex("a\r\nb\r\n")) == lf);
+    FA_CHECK(lines_text(LineIndex("a\r\r\nb")) == (std::vector<std::string>{"a\r", "b"}));
+    // A lone CR is not a line end in legacy mode.
+    FA_CHECK(lines_text(LineIndex("a\rb\n")) == (std::vector<std::string>{"a\rb"}));
+    FA_CHECK(lines_text(LineIndex("a\n\n")) == (std::vector<std::string>{"a", ""}));
+    FA_CHECK(lines_text(LineIndex("\n")) == (std::vector<std::string>{""}));
+    FA_CHECK(LineIndex("").size() == 0);
+    FA_CHECK(LineIndex("", LineRule::legacy, true, true).size() == 1);
+    FA_CHECK(lines_text(LineIndex("a\n", LineRule::legacy, true, true)) ==
+             (std::vector<std::string>{"a", ""}));
+    FA_CHECK(lines_text(LineIndex("a", LineRule::legacy, true, true)) ==
+             (std::vector<std::string>{"a"}));
+    // Offsets: a line's end drops its CR, and next is past the terminator.
+    const LineIndex index("ab\r\nc");
+    FA_CHECK(index.size() == 2);
+    FA_CHECK(index.begin(0) == 0 && index.end(0) == 2 && index.next(0) == 4);
+    FA_CHECK(index.begin(1) == 4 && index.end(1) == 5 && index.next(1) == 5);
+    FA_CHECK(index.consumed() == 5);
+}
+
+FA_TEST(line_index_scan_rule) {
+    using util::LineIndex;
+    using util::LineRule;
+    const auto scan = [](std::string_view text, bool final) {
+        return lines_text(LineIndex(text, LineRule::scan, final));
+    };
+    const std::vector<std::string> ab{"a", "b"};
+    // CRLF, LF and a lone CR all end a line.
+    FA_CHECK(scan("a\r\nb\r\n", true) == ab);
+    FA_CHECK(scan("a\nb\n", true) == ab);
+    FA_CHECK(scan("a\rb\r", true) == ab);
+    FA_CHECK(scan("a\r\rb", true) == (std::vector<std::string>{"a", "", "b"}));
+    // A CR that ends the available bytes waits for the next byte, unless final.
+    FA_CHECK(scan("a\r", false).empty());
+    FA_CHECK(scan("a\r", true) == (std::vector<std::string>{"a"}));
+    FA_CHECK(scan("a\r\n", false) == (std::vector<std::string>{"a"}));
+    LineIndex pending("a\r", LineRule::scan, false);
+    FA_CHECK(pending.consumed() == 0);
+    LineIndex done("a\r", LineRule::scan, true);
+    FA_CHECK(done.consumed() == 2);
+    // A split CRLF: the first push holds the CR, the next resumes at it.
+    LineIndex first("x\r", LineRule::scan, false);
+    FA_CHECK(first.size() == 0 && first.consumed() == 0);
+    LineIndex second("x\r\ny", LineRule::scan, false);
+    FA_CHECK(lines_text(second) == (std::vector<std::string>{"x"}));
+    FA_CHECK(second.consumed() == 3);
+    // Mixture of the three endings.
+    FA_CHECK(scan("a\r\nb\nc\rd", true) == (std::vector<std::string>{"a", "b", "c", "d"}));
+    // Empty input and no trailing newline.
+    FA_CHECK(scan("", true).empty());
+    FA_CHECK(scan("", false).empty());
+    FA_CHECK(scan("a\nb", true) == ab);
+    // An unterminated last line counts only at final.
+    FA_CHECK(scan("a\nb", false) == (std::vector<std::string>{"a"}));
+    LineIndex tail("a\nb", LineRule::scan, false);
+    FA_CHECK(tail.consumed() == 2);
+    // At final the unterminated tail is a line, and it is flagged as such.
+    FA_CHECK(LineIndex("a\nb", LineRule::scan, true).unterminated_last());
+    FA_CHECK(!LineIndex("a\nb\n", LineRule::scan, true).unterminated_last());
+    FA_CHECK(!LineIndex("a\nb", LineRule::scan, false).unterminated_last());
+    FA_CHECK(!LineIndex("a\nb", LineRule::legacy).unterminated_last());
+    // A BOM is not stripped.
+    const std::string bom = "\xEF\xBB\xBFx\ny";
+    FA_CHECK(scan(bom, true) == (std::vector<std::string>{"\xEF\xBB\xBFx", "y"}));
+    // Offsets stay the same with CRLF and lone CR.
+    const LineIndex mixed("ab\r\nc\rd", LineRule::scan, true);
+    FA_CHECK(mixed.begin(1) == 4 && mixed.end(1) == 5 && mixed.next(1) == 6);
+    FA_CHECK(mixed.begin(2) == 6 && mixed.next(2) == 7);
+    FA_CHECK_THROWS(LineIndex("a", LineRule::scan, true, true), std::invalid_argument);
 }
 
 FA_TEST_MAIN()

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 # One executable per test file; each registers with ctest. Test data lives
 # in tests/data and is found through FASTATOMS_TEST_DATA.
-set(FASTATOMS_CORE_TESTS test_atoms test_labels test_formats)
+set(FASTATOMS_CORE_TESTS test_atoms test_labels test_formats test_scan test_scan_fixtures)
 if(FASTATOMS_WITH_VASP)
     list(APPEND FASTATOMS_CORE_TESTS test_vasp)
 endif()
@@ -13,6 +13,10 @@ if(FASTATOMS_WITH_CIF)
 endif()
 if(FASTATOMS_WITH_LAMMPS)
     list(APPEND FASTATOMS_CORE_TESTS test_lammps)
+endif()
+# The reader switch's item tests read all three multi-frame layouts.
+if(FASTATOMS_WITH_VASP AND FASTATOMS_WITH_XYZ AND FASTATOMS_WITH_LAMMPS)
+    list(APPEND FASTATOMS_CORE_TESTS test_reader_switch)
 endif()
 if(FASTATOMS_WITH_NEIGHBORS)
     list(APPEND FASTATOMS_CORE_TESTS test_neighbors test_neighbors_batch test_neighbors_batch_fuzz)

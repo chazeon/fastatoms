@@ -124,6 +124,7 @@ Dataset fields: `number`, `international`, `hall`, `hallNumber`, `choice`,
 | `farAtomsBatch({ kinds, pbc, pairs, positions, cells })` | The per-atom refusals of `neighborListBatch`, frame by frame, with the same input (without `skin`). Returns `{ offsets: Uint32Array, indices: Int32Array }`; frame f owns `indices[offsets[f]]` to `indices[offsets[f + 1]]`. The listed kinds come from `pairs`. |
 | `hasNeighbors()` | Whether `neighborList` is compiled in. |
 | `Atoms.fromArrays({ symbols \| numbers, positions, cell?, pbc? })` | `cell` is 9 row-major numbers or three rows. `pbc` defaults to `false`, as in ASE. |
+| `new Scanner(format, { name? }?, cursor?)` | Resumable frame scanner. `push(chunk, final)` returns the `FrameRef`s that chunk completes (`number`, `start`, `end`, `timestep`, `header`, `firstLine`); offsets count from the start of the input, a BOM included. A frame still open at `final` is dropped: `end()` returns `{ droppedTail, frames }` after that push. `cursor` is the state as 72 bytes: pass it to a new `Scanner` and push from `cursor`'s offset on. Every scanner error throws `FrameError`, whose `frame` names the frame (`null` for none), whose `line` is the 1-based file line that decided it (`null` when no line does) and whose message starts with `name: ` when a `name` is given. `dispose()` frees the native scanner. `"lines-test"` is a test machine, present only in test builds. |
 | `io.read`, `io.write` | ASE-style, see above. |
 | `symmetry.*` | spglib, see above. `symmetry.hasSymmetry()` tells whether it is built in. |
 

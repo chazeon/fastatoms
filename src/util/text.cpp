@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "fastatoms/util/text.hpp"
 
+#include "fastatoms/util/line_index.hpp"
+
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -40,23 +42,16 @@ void write_text_file(const std::filesystem::path& path, std::string_view text) {
 }
 
 std::vector<std::string> split_lines(std::string_view text) {
+    const LineIndex index(text);
     std::vector<std::string> lines;
-    std::size_t start = 0;
-    while (start <= text.size()) {
-        const std::size_t end = text.find('\n', start);
-        const std::size_t stop = end == std::string_view::npos ? text.size() : end;
-        std::string_view line = text.substr(start, stop - start);
-        if (!line.empty() && line.back() == '\r') {
-            line.remove_suffix(1);
-        }
-        lines.emplace_back(line);
-        if (end == std::string_view::npos) {
-            break;
-        }
-        start = end + 1;
+    lines.reserve(index.size());
+    for (std::size_t i = 0; i < index.size(); ++i) {
+        lines.emplace_back(index[i]);
     }
-    // A trailing newline produces one empty line that carries no information.
-    if (!lines.empty() && lines.back().empty()) {
+    // The last line is dropped when it is empty. A text ending in a lone CR
+    // after its LF has that CR as its last line, which is empty once the CR
+    // is dropped, so it goes too.
+    if (!lines.empty() && lines.back().empty() && !text.empty() && text.back() == '\r') {
         lines.pop_back();
     }
     return lines;

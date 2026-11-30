@@ -18,6 +18,7 @@ PYBIND11_MODULE(_core, m) {
 
     fastatoms::bindings::bind_atoms(m);
     fastatoms::bindings::bind_formats(m);
+    fastatoms::bindings::bind_scan(m);
     fastatoms::bindings::bind_neighbors(m);
 #ifdef FASTATOMS_WITH_SYMMETRY
     fastatoms::bindings::bind_symmetry(m);

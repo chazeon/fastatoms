@@ -2,6 +2,9 @@
 #include "fastatoms/io/format.hpp"
 
 #include "fastatoms/core/elements.hpp"
+#include "fastatoms/io/scan.hpp"
+#include "fastatoms/util/line_index.hpp"
+#include "framing.hpp"
 #include <algorithm>
 #include <cctype>
 #include <charconv>
@@ -9,6 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
+#include <optional>
 #include <string_view>
 #include <system_error>
 #include <utility>
@@ -237,14 +241,53 @@ std::vector<Atoms> read_all(std::string_view text, const std::string& format,
     return dispatch_read(text, canonical(format), options);
 }
 
-Atoms read(std::string_view text, const std::string& format, const Value& options) {
-    std::vector<Atoms> frames = read_all(text, format, options);
-    if (frames.empty()) {
-        throw FormatError("no structure found in the input");
+/// One frame of a layout the scanner frames (xyz, extxyz, lammps-dump, xdatcar),
+/// parsing that frame only: the others are framed, not parsed. nullopt for any
+/// other format.
+static std::optional<Atoms> read_scanned_one(std::string_view text, const std::string& format,
+                                              const Value& options, std::int64_t index) {
+#ifdef FASTATOMS_WITH_XYZ
+    if (format == "xyz" || format == "extxyz") {
+        check_keys(options, format, {});
+        XyzReadOptions o;
+        o.extended = format == "extxyz";
+        return detail::read_xyz_at(text, o, index);
     }
+#endif
+#ifdef FASTATOMS_WITH_VASP
+    if (format == "xdatcar") {
+        check_keys(options, format, {"species"});
+        PoscarReadOptions o;
+        o.species = get_strings(options, "species");
+        return detail::read_xdatcar_at(text, o, index);
+    }
+#endif
+#ifdef FASTATOMS_WITH_LAMMPS
+    if (format == "lammps-dump") {
+        check_keys(options, format, {"types", "unwrap"});
+        LammpsDumpReadOptions o;
+        o.types = get_types(options);
+        o.unwrap = get_bool(options, "unwrap", false);
+        return detail::read_lammps_dump_at(text, o, index);
+    }
+#endif
+    (void)text;
+    (void)options;
+    (void)index;
+    return std::nullopt;
+}
+
+Atoms read(std::string_view text, const std::string& format, const Value& options) {
     std::int64_t index = -1;
     if (options.is_map() && options.find("index") != nullptr) {
         index = get_integer(options, "index");
+    }
+    if (std::optional<Atoms> one = read_scanned_one(text, canonical(format), options, index)) {
+        return std::move(*one);
+    }
+    std::vector<Atoms> frames = read_all(text, format, options);
+    if (frames.empty()) {
+        throw FormatError("no structure found in the input");
     }
     const auto n = static_cast<std::int64_t>(frames.size());
     const std::int64_t k = index < 0 ? n + index : index;
@@ -368,89 +411,22 @@ std::string_view trim_view(std::string_view s) {
     return s;
 }
 
-/// Lines of `text`, without their terminators (a trailing '\r' is dropped).
-std::vector<std::string_view> lines_of(std::string_view text) {
-    std::vector<std::string_view> lines;
-    while (!text.empty()) {
-        const auto nl = text.find('\n');
-        std::string_view line = text.substr(0, nl);
-        if (!line.empty() && line.back() == '\r') {
-            line.remove_suffix(1);
-        }
-        lines.push_back(line);
-        if (nl == std::string_view::npos) {
-            break;
-        }
-        text.remove_prefix(nl + 1);
-    }
-    return lines;
-}
-
-/// Whitespace-separated tokens of `line`.
-std::vector<std::string_view> tokens_of(std::string_view line) {
-    std::vector<std::string_view> tokens;
-    while (true) {
-        line = trim_view(line);
-        if (line.empty()) {
-            return tokens;
-        }
-        const auto end = std::min(line.find_first_of(" \t"), line.size());
-        tokens.push_back(line.substr(0, end));
-        line.remove_prefix(end);
-    }
-}
-
-bool is_real(std::string_view token) {
-    double value = 0.0;
-    const char* last = token.data() + token.size();
-    const auto [ptr, ec] = std::from_chars(token.data(), last, value);
-    return !token.empty() && ec == std::errc{} && ptr == last;
-}
-
-/// LAMMPS dump magic, as ASE matches it: a line that is exactly "ITEM: TIMESTEP".
-bool has_lammps_dump_magic(const std::vector<std::string_view>& lines) {
-    return std::any_of(lines.begin(), lines.end(), [](std::string_view line) {
-        return trim_view(line) == "ITEM: TIMESTEP";
-    });
-}
-
 bool has_cif_signature(std::string_view head) {
     return head.find("data_") != std::string_view::npos &&
            head.find("_cell_length") != std::string_view::npos;
 }
 
 /// A LAMMPS data header: an "atoms" count line and a "<lo> <hi> xlo xhi" box line.
-bool has_lammps_data_signature(const std::vector<std::string_view>& lines) {
+bool has_lammps_data_signature(const util::LineIndex& lines) {
     bool atoms = false;
     bool box = false;
-    for (const std::string_view line : lines) {
+    for (std::size_t i = 0; i < lines.size(); ++i) {
+        const std::string_view line = lines[i];
         atoms = atoms || line.find("atoms") != std::string_view::npos;
         const std::string_view t = trim_view(line);
         box = box || (t.size() >= 7 && t.substr(t.size() - 7) == " xlo xhi");
     }
     return atoms && box;
-}
-
-/// The plain-XYZ shape: the first non-blank line is an atom count, and the
-/// third line (counted from that one) is an atom row, a label then three numbers.
-/// Only consulted for input with no name or extension, as ASE does.
-bool looks_like_xyz(std::string_view head) {
-    const auto lines = lines_of(head);
-    std::size_t i = 0;
-    while (i < lines.size() && trim_view(lines[i]).empty()) {
-        ++i;
-    }
-    if (i + 2 >= lines.size()) {
-        return false;
-    }
-    const std::string_view count = trim_view(lines[i]);
-    if (!std::all_of(count.begin(), count.end(),
-                     [](char c) { return std::isdigit(static_cast<unsigned char>(c)) != 0; })) {
-        return false;
-    }
-    const auto row = tokens_of(lines[i + 2]);
-    return row.size() >= 4 && try_number_from_label(row[0]) >= 0 && is_real(row[1]) &&
-           is_real(row[2]) && is_real(row[3]);
 }
 
 }  // namespace
@@ -478,16 +454,22 @@ std::string guess_format(std::string_view filename, std::string_view head) {
     const std::string ext = has_ext ? name.substr(dot + 1) : std::string();
 
     // ASE order: special file names, then content signatures, then the extension,
-    // then an XYZ sniff for input that has neither a name nor an extension.
+    // then an extended XYZ sniff for input that has neither a name nor an extension.
+    // The content signatures of the three scanned layouts come from scan::sniff.
     std::string guess;
     if (has("xdatcar")) {
         guess = "xdatcar";
     } else if (has("poscar") || has("contcar") || has("centcar")) {
         guess = "vasp";
     } else if (!head.empty()) {
-        const auto lines = lines_of(head);
-        if (has_lammps_dump_magic(lines)) {
+        const util::LineIndex lines(head);
+        // The layouts the scanner frames are found by its sniff (the spec's "Format by
+        // content"): it reads the first non-blank line, not any line.
+        const std::string_view layout = scan::sniff(head, true);
+        if (layout == "lammps-dump") {
             guess = "lammps-dump";
+        } else if (layout == "xdatcar") {
+            guess = "xdatcar";
         } else if (has_cif_signature(head)) {
             guess = "cif";
         } else if (has_lammps_data_signature(lines)) {
@@ -515,8 +497,8 @@ std::string guess_format(std::string_view filename, std::string_view head) {
             guess = "lammps-data";
         }
     }
-    if (guess.empty() && !has_ext && looks_like_xyz(head)) {
-        guess = "extxyz";
+    if (guess.empty() && !has_ext && !head.empty() && scan::sniff(head, true) == "extxyz") {
+        guess = "extxyz";  // the extxyz reader also reads plain XYZ
     }
     const auto available = available_formats();
     if (!guess.empty() &&

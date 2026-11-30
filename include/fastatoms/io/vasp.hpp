@@ -14,6 +14,7 @@
 /// Cartesian keyed on the first non-blank letter, an optional velocity block,
 /// CRLF, Fortran `D` exponents.
 
+#include <cstdint>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -46,6 +47,17 @@ struct PoscarWriteOptions {
 /// Every frame of an XDATCAR, fixed-cell and variable-cell layouts.
 [[nodiscard]] std::vector<Atoms> read_xdatcar(std::string_view text,
                                               const PoscarReadOptions& options = {});
+
+/// One XDATCAR frame. A fixed-cell file passes the shared `header` (the lines
+/// from the first header through its atom counts line) and `frame` from the
+/// configuration line to the frame's last row. A variable-cell frame has its own
+/// header, so `frame` starts there and `header` is empty. `first_line` is the
+/// 1-based file line of the frame's first line.
+/// The span must hold exactly one frame: blank lines may follow it, anything else
+/// is a FormatError. A BOM at the start of a frame that starts the file is skipped.
+/// \throws FormatError as read_xdatcar does for the same frame.
+[[nodiscard]] Atoms read_xdatcar_frame(std::string_view frame, std::string_view header,
+                                       const PoscarReadOptions& options, std::uint64_t first_line);
 
 struct XdatcarWriteOptions {
     bool write_labels{true};  ///< "labels": species line from "labels", else symbols

@@ -3,12 +3,14 @@
 #
 # Build the embind module and copy it into js/dist/wasm/.
 #
-#   scripts/build-wasm.sh [--full | --minimal | --gemmy] [-DOPTION=VALUE ...]
+#   scripts/build-wasm.sh [--full | --minimal | --gemmy] [--test] [-DOPTION=VALUE ...]
 #
 # Presets (feature switches of the top-level CMakeLists.txt):
 #   --full     (default) every format, the neighbour list and symmetry (spglib)
 #   --minimal  VASP + XYZ + neighbour list; no CIF (gemmi), LAMMPS or symmetry
 #   --gemmy    VASP + XYZ + CIF + neighbour list; no LAMMPS or symmetry
+# --test adds the scanner's test machine "lines-test" (FASTATOMS_SCAN_TEST_FORMAT).
+# It is for the test build that `npm test` runs against, never for a release.
 # Any -D argument is passed to CMake after the preset, so it wins.
 #
 # Environment:
@@ -35,12 +37,14 @@ JS_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 REPO="$(cd "$JS_DIR/.." && pwd)"
 
 PRESET="full"
+TEST_FORMAT=OFF
 EXTRA=()
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --full) PRESET="full" ;;
         --minimal) PRESET="minimal" ;;
         --gemmy) PRESET="gemmy" ;;
+        --test) TEST_FORMAT=ON ;;
         -h|--help) usage; exit 0 ;;
         -D*) EXTRA+=("$1") ;;
         *)
@@ -113,6 +117,7 @@ echo "build-wasm.sh: preset=$PRESET build=$BUILD_DIR"
 # Later -D arguments override earlier ones, so the user's -D come last.
 emcmake cmake -S "$REPO" -B "$BUILD_DIR" -G Ninja \
     -DFASTATOMS_BUILD_TESTS=OFF \
+    -DFASTATOMS_SCAN_TEST_FORMAT=$TEST_FORMAT \
     -DFASTATOMS_BUILD_WASM=ON \
     -DCMAKE_BUILD_TYPE=MinSizeRel \
     -DFASTATOMS_WASM_SINGLE_FILE=OFF \

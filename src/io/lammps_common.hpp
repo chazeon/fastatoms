@@ -20,6 +20,7 @@
 #include "fastatoms/core/elements.hpp"
 #include "fastatoms/core/vec3.hpp"
 #include "fastatoms/io/format.hpp"
+#include "fastatoms/util/line_index.hpp"
 
 namespace fastatoms::io::lammps_common {
 
@@ -66,26 +67,11 @@ inline std::vector<std::string_view> fields(std::string_view line) {
     return out;
 }
 
-/// Split on '\n', dropping a trailing '\r' from each line.
-inline std::vector<std::string_view> split_lines(std::string_view text) {
-    std::vector<std::string_view> lines;
-    std::size_t start = 0;
-    while (start <= text.size()) {
-        std::size_t end = text.find('\n', start);
-        if (end == std::string_view::npos) {
-            end = text.size();
-        }
-        std::string_view line = text.substr(start, end - start);
-        if (!line.empty() && line.back() == '\r') {
-            line.remove_suffix(1);
-        }
-        lines.push_back(line);
-        if (end == text.size()) {
-            break;
-        }
-        start = end + 1;
-    }
-    return lines;
+/// The lines of a LAMMPS text: a '\n' ends a line, one '\r' before it is dropped,
+/// and a text that is empty or ends in '\n' has a last empty line. The readers
+/// count that line, so it is kept.
+inline util::LineIndex lammps_lines(std::string_view text) {
+    return util::LineIndex(text, util::LineRule::legacy, true, true);
 }
 
 /// Throws with the 1-based line number, or without one when it is unknown (0).

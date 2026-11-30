@@ -20,6 +20,8 @@ import type { EmscriptenFactory, NeighborKey } from "./raw.js";
 export { init, Atoms, io };
 export type { EmscriptenFactory };
 export * as symmetry from "./symmetry.js";
+export { FrameError, frameText, Scanner, sniff } from "./scan.js";
+export type { ByteRange, FrameRef, Layout, ScanEnd, ScanOptions } from "./scan.js";
 export type { ArrayInfo, ArrayKind, FromArraysOptions, Vec3 } from "./atoms.js";
 export type { IndexResult, IOInput, IOOptions, TextInput, WriteOptions as IOWriteOptions } from "./io.js";
 

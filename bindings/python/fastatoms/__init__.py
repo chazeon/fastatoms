@@ -14,11 +14,13 @@ from fastatoms._ase import from_ase, to_ase
 from fastatoms._core import (
     Atoms,
     FormatError,
+    FrameError,
     InputError,
     available_formats,
     can_write,
     guess_format,
     read_all,
+    scan,
 )
 from fastatoms.io import iread, read, read_string, write, write_string
 
@@ -28,6 +30,7 @@ Atoms.from_ase = staticmethod(from_ase)  # type: ignore[method-assign]  # as abo
 __all__ = [
     "Atoms",
     "FormatError",
+    "FrameError",
     "InputError",
     "available_formats",
     "can_write",
@@ -37,9 +40,13 @@ __all__ = [
     "read",
     "read_all",
     "read_string",
+    "scan",
     "write",
     "write_string",
 ]
+
+# Also importable as a module: `import fastatoms.scan`.
+sys.modules[__name__ + ".scan"] = cast(ModuleType, scan)
 
 if hasattr(_core, "neighbor_list"):
     neighbor_list = _core.neighbor_list

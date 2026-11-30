@@ -84,6 +84,7 @@ std::vector<T> as_flat(const py::object& obj, py::ssize_t rows, py::ssize_t cols
 /// Register the Atoms class and its free functions.
 void bind_atoms(py::module_& m);
 void bind_formats(py::module_& m);
+void bind_scan(py::module_& m);  // the `scan` submodule and FrameError
 void bind_neighbors(py::module_& m);
 void bind_symmetry(py::module_& m);  // no-op unless FASTATOMS_WITH_SYMMETRY
 

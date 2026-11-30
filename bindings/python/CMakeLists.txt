@@ -9,6 +9,7 @@ pybind11_add_module(_core MODULE
     src/common.cpp
     src/bind_atoms.cpp
     src/bind_formats.cpp
+    src/bind_scan.cpp
     src/bind_neighbors.cpp
     src/bind_symmetry.cpp)
 

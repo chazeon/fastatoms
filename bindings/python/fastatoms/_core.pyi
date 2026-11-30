@@ -13,6 +13,13 @@ from numpy.typing import ArrayLike, NDArray
 class InputError(ValueError): ...
 class FormatError(ValueError): ...
 
+class FrameError(ValueError):
+    """A scanner error: a framing error from ``scan.Scanner.push``, an unknown format, a bad
+    cursor, or ``end()`` before the final push. Its ``frame`` attribute is the frame it names,
+    or None when it names none. Its ``line`` attribute is the 1-based file line that decided
+    the error, or None when no line does (for example "no complete frame"). A scanner's
+    ``name`` is prepended to the message."""
+
 class Atoms:
     info: dict[str, Any]
 
@@ -218,3 +225,36 @@ class symmetry:
         angle_tolerance: SupportsFloat = -1.0,
         use_labels: bool = False,
     ) -> Atoms: ...
+
+class scan:
+    """The ``fastatoms._core.scan`` submodule, typed as a namespace."""
+
+    class Scanner:
+        """Finds the frames of a trajectory in bytes pushed in any size.
+
+        The scanner holds the bytes after its last complete line, so push the bytes that
+        come next. Offsets count from the start of the input, a BOM included.
+        """
+
+        def __init__(self, format: str, cursor: bytes | None = None, name: str | None = None) -> None: ...
+        def push(self, data: bytes | memoryview | Any, final: bool) -> NDArray[Any]:
+            """Frames completed by ``data``: an (m, 7) float64 array of number, start, end,
+            timestep (NaN if none), header start and header end (-1 if none), first line."""
+            ...
+        def end(self) -> dict[str, Any]:
+            """The outcome of the final push: ``{"dropped_tail": bool, "frames": int}``."""
+            ...
+        @property
+        def cursor(self) -> bytes: ...
+
+    @staticmethod
+    def sniff(data: bytes | memoryview | Any, final: bool) -> str:
+        """The layout of the input from its first bytes: "lammps-dump", "extxyz" or "xdatcar"; "none"
+        when it is not a multi-frame layout; "undecided" when more bytes are needed (only with final=False).
+        A BOM is skipped."""
+        ...
+    @staticmethod
+    def frame_text(data: bytes | memoryview | Any, ref: Sequence[float] | NDArray[Any], format: str) -> str:
+        """The canonical text of one frame: ``ref`` is a row of a Scanner.push result, ``data`` the whole
+        input, ``format`` the layout name ("lammps-dump", "extxyz" or "xdatcar")."""
+        ...

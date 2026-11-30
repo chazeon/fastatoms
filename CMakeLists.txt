@@ -42,6 +42,10 @@ option(FASTATOMS_BUILD_TESTS  "Build the C++ tests" ${FASTATOMS_IS_TOP_LEVEL})
 option(FASTATOMS_BUILD_PYTHON "Build the pybind11 test module"  OFF)
 option(FASTATOMS_BUILD_WASM   "Build the embind module (Emscripten only)" ${EMSCRIPTEN})
 option(FASTATOMS_ENABLE_WERROR "Treat warnings as errors" OFF)
+# The scanner's test machine "lines-test" (a test format, never in a release
+# build). Test builds turn it on: C++ tests by default, the Python and WASM
+# test builds explicitly (see ci.yml and scripts/build-wasm.sh --test).
+option(FASTATOMS_SCAN_TEST_FORMAT "Compile the scanner's test machine 'lines-test'" ${FASTATOMS_BUILD_TESTS})
 
 # Floating-point contraction. GCC defaults to -ffp-contract=fast in GNU mode,
 # so where FMA exists it fuses a*b+c across statements, and two inlined copies
@@ -67,7 +71,11 @@ set(FASTATOMS_SOURCES
     src/core/cell.cpp
     src/core/elements.cpp
     src/core/value.cpp
-    src/io/format.cpp)
+    src/util/line_index.cpp
+    src/io/format.cpp
+    src/io/scan.cpp
+    src/io/scan_layouts.cpp
+    src/io/framing.cpp)
 
 set(FASTATOMS_FEATURE_DEFINES)
 if(FASTATOMS_WITH_VASP)
@@ -96,6 +104,9 @@ if(FASTATOMS_WITH_SYMMETRY)
     file(GLOB _symmetry_sources CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/symmetry/*.cpp)
     list(APPEND FASTATOMS_SOURCES ${_symmetry_sources})
     list(APPEND FASTATOMS_FEATURE_DEFINES FASTATOMS_WITH_SYMMETRY)
+endif()
+if(FASTATOMS_SCAN_TEST_FORMAT)
+    list(APPEND FASTATOMS_FEATURE_DEFINES FASTATOMS_SCAN_TEST_FORMAT)
 endif()
 
 add_library(fastatoms STATIC ${FASTATOMS_SOURCES})
@@ -132,6 +143,13 @@ endif()
 
 if(FASTATOMS_BUILD_PYTHON)
     add_subdirectory(bindings/python)
+endif()
+
+# Scanner throughput bench (bench/scan_throughput.cpp, driven by bench/scan_throughput.py). Off by default.
+option(FASTATOMS_BUILD_BENCH "Build the frame scanner throughput bench" OFF)
+if(FASTATOMS_BUILD_BENCH)
+    add_executable(scan_throughput bench/scan_throughput.cpp)
+    target_link_libraries(scan_throughput PRIVATE fastatoms)
 endif()
 
 if(FASTATOMS_BUILD_WASM)
