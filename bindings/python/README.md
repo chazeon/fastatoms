@@ -64,14 +64,17 @@ internals, `tests/`, private helpers) may change at any time.
   `d` of `ase.neighborlist.neighbor_list`, sorted by `(i, j, S)`.
 - `fastatoms.FormatError` (a `ValueError`) for every malformed or unsupported
   input.
-- `fastatoms.scan.Scanner(format, cursor=None)`: a resumable frame scanner. `push(data,
-  final)` takes bytes or a memoryview of any size and returns the frames they complete as
-  an `(m, 6)` float64 array: `number`, `start`, `end`, `timestep` (NaN when none), and the
-  header's `start` and `end` (-1 when none). Offsets count from the start of the input, a
-  BOM included. `cursor` is the state as 72 bytes; pass it to a new `Scanner` and feed it
-  from the cursor's offset on. A framing error raises `fastatoms.FrameError` (a
-  `ValueError`) whose `frame` attribute names the frame (0 for none). The format
-  `"lines-test"` is a test machine: a frame ends at a line `---`.
+- `fastatoms.scan.Scanner(format, cursor=None, name=None)`: a resumable frame scanner.
+  `push(data, final)` takes bytes or a memoryview of any size (itemsize 1) and returns the
+  frames they complete as an `(m, 7)` float64 array: `number`, `start`, `end`, `timestep`
+  (NaN when none), the header's `start` and `end` (-1 when none), and `first_line`. Offsets
+  count from the start of the input, a BOM included. A frame still open at the final push
+  is dropped; `end()` returns `{"dropped_tail": bool, "frames": int}` after that push.
+  `cursor` is the state as 72 bytes; pass it to a new `Scanner` and feed it from the
+  cursor's offset on. Every scanner error raises `fastatoms.FrameError` (a `ValueError`):
+  a framing error, an unknown format, a bad cursor, or `end()` before the final push. Its
+  `frame` names the frame, `None` for none, and `name` is prepended to the message. The
+  format `"lines-test"` exists only in test builds (`FASTATOMS_SCAN_TEST_FORMAT`).
 - Deliberate differences from ASE are listed in `tests/py/test_formats.py`
   (`DELIBERATE_DIFFERENCES`) and asserted by the test suite.
 

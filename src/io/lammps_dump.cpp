@@ -663,23 +663,28 @@ Atoms read_lammps_dump_frame(std::string_view frame, [[maybe_unused]] std::strin
     if (first_line == 1) {
         frame = strip_bom(frame);
     }
+    if (frame.empty()) {
+        throw FormatError("LAMMPS dump: the frame is empty");
+    }
     // The span is one frame: it starts at its TIMESTEP line and holds no other.
-    // parse_frame stops at a second TIMESTEP, so the check is made here.
     const util::LineIndex lines = lammps_lines(frame);
     const auto base = static_cast<std::size_t>(first_line);
     if (lines.empty() || !is_timestep_line(lines[0])) {
         line_error(base, "the frame does not start with ITEM: TIMESTEP");
     }
-    for (std::size_t i = 1; i < lines.size(); ++i) {
-        if (is_timestep_line(lines[i])) {
-            line_error(base + i, "the span holds more than one frame: a second ITEM: TIMESTEP");
-        }
-    }
-    // The frame is the whole input here: its end is the end of the input.
+    // The frame is the whole input here: its end is the end of the input. The
+    // parse runs first, so a frame that is malformed reports its own fault; a
+    // second TIMESTEP can only be seen once the frame parses (parse_frame stops
+    // at it, and the spans of a legacy reader run past it).
     std::size_t cut_line = 0;
     auto atoms = parse_frame(frame, base, true, options, cut_line);
     if (!atoms) {
         line_error(cut_line, "truncated frame: the input ends before its atom rows are complete");
+    }
+    for (std::size_t i = 1; i < lines.size(); ++i) {
+        if (is_timestep_line(lines[i])) {
+            line_error(base + i, "the span holds more than one frame: a second ITEM: TIMESTEP");
+        }
     }
     return std::move(*atoms);
 }

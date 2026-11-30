@@ -129,7 +129,7 @@ jobs:
         env:
           # The wheel's CMake gets the same source trees as the C++ configure
           # (no FetchContent sub-build in the wheel build either).
-          SKBUILD_CMAKE_DEFINE: FASTATOMS_GEMMI_SOURCE_DIR=${{ env.FASTATOMS_GEMMI_SOURCE_DIR }};FASTATOMS_VESIN_SOURCE_DIR=${{ env.FASTATOMS_VESIN_SOURCE_DIR }};FASTATOMS_SPGLIB_SOURCE_DIR=${{ env.FASTATOMS_SPGLIB_SOURCE_DIR }}
+          SKBUILD_CMAKE_DEFINE: FASTATOMS_GEMMI_SOURCE_DIR=${{ env.FASTATOMS_GEMMI_SOURCE_DIR }};FASTATOMS_VESIN_SOURCE_DIR=${{ env.FASTATOMS_VESIN_SOURCE_DIR }};FASTATOMS_SPGLIB_SOURCE_DIR=${{ env.FASTATOMS_SPGLIB_SOURCE_DIR }};FASTATOMS_SCAN_TEST_FORMAT=ON
         run: |
           set -o pipefail
           uv sync --locked 2>&1 | tee "$RUNNER_TEMP/uv.log"
@@ -233,7 +233,7 @@ jobs:
       - name: uv sync (builds the extension with the dev group)
         id: uv
         env:
-          SKBUILD_CMAKE_DEFINE: FASTATOMS_GEMMI_SOURCE_DIR=${{ env.FASTATOMS_GEMMI_SOURCE_DIR }};FASTATOMS_VESIN_SOURCE_DIR=${{ env.FASTATOMS_VESIN_SOURCE_DIR }};FASTATOMS_SPGLIB_SOURCE_DIR=${{ env.FASTATOMS_SPGLIB_SOURCE_DIR }}
+          SKBUILD_CMAKE_DEFINE: FASTATOMS_GEMMI_SOURCE_DIR=${{ env.FASTATOMS_GEMMI_SOURCE_DIR }};FASTATOMS_VESIN_SOURCE_DIR=${{ env.FASTATOMS_VESIN_SOURCE_DIR }};FASTATOMS_SPGLIB_SOURCE_DIR=${{ env.FASTATOMS_SPGLIB_SOURCE_DIR }};FASTATOMS_SCAN_TEST_FORMAT=ON
         run: |
           set -o pipefail
           uv sync --locked 2>&1 | tee "$RUNNER_TEMP/uv.log"
@@ -304,7 +304,7 @@ jobs:
         run: |
           bash scripts/build-wasm.sh --minimal
           bash scripts/build-wasm.sh --gemmy
-          bash scripts/build-wasm.sh --full
+          bash scripts/build-wasm.sh --full --test  # --test: the scanner's test format for npm test
 
       - name: npm run check
         working-directory: js

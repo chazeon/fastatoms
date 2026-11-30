@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT
-// Plumbing of the frame scanner, exercised through the test machine
-// "lines-test" (a frame ends at a line "---"). The format machines are tested
-// with their own formats.
+// The frame scanner. The plumbing is exercised through the test machine
+// "lines-test" (a frame ends at a line "---"), built with
+// FASTATOMS_SCAN_TEST_FORMAT. The frame readers take one frame each and are
+// tested at the end.
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -24,6 +26,9 @@
 #include "testing.hpp"
 
 using namespace fastatoms::io::scan;
+using fastatoms::io::FormatError;
+
+#ifdef FASTATOMS_SCAN_TEST_FORMAT
 
 namespace {
 
@@ -41,10 +46,9 @@ struct Outcome {
 /// Feeds `input` in pushes that end at `cuts` (ascending, each in (0, size)),
 /// the last push final. Each push starts at the cursor's offset, so the bytes
 /// the scanner held back are fed again, as a caller must.
-Outcome run_split(const std::string& input, const std::vector<std::size_t>& cuts,
-                  std::string_view format = "lines-test", ScanOptions options = {}) {
+Outcome run_split(const std::string& input, const std::vector<std::size_t>& cuts) {
     Outcome out;
-    Scanner scanner(format, options);
+    Scanner scanner("lines-test");
     std::vector<std::size_t> ends = cuts;
     ends.push_back(input.size());
     for (std::size_t j = 0; j < ends.size(); ++j) {
@@ -58,10 +62,7 @@ Outcome run_split(const std::string& input, const std::vector<std::size_t>& cuts
     return out;
 }
 
-Outcome run_whole(const std::string& input, std::string_view format = "lines-test",
-                  ScanOptions options = {}) {
-    return run_split(input, {}, format, options);
-}
+Outcome run_whole(const std::string& input) { return run_split(input, {}); }
 
 /// Feeds `prefix` (not final), keeps the cursor as bytes, restores it and
 /// finishes the input from its offset. Returns the refs of both halves.
@@ -78,7 +79,7 @@ Outcome run_resumed(const std::string& input, std::size_t prefix) {
         out.ok = false;
         return out;
     }
-    Scanner second("lines-test", {}, &cursor);
+    Scanner second("lines-test", &cursor);
     const std::size_t from = static_cast<std::size_t>(cursor.offset);
     if (!second.push(std::string_view(input).substr(from), true, out.refs, out.err)) {
         out.ok = false;
@@ -164,9 +165,19 @@ std::vector<std::vector<std::size_t>> split_plans(std::size_t size, std::size_t 
     return plans;
 }
 
+/// A valid cursor for the test machine, with the given fields.
+Cursor forged(std::uint64_t frames, std::uint64_t offset, std::uint64_t line) {
+    Cursor c;
+    c.format = 1;
+    c.frames = frames;
+    c.offset = offset;
+    c.line = line;
+    return c;
+}
+
 }  // namespace
 
-FA_TEST(scan_one_push_gives_frame_spans_and_lines) {
+FA_TEST(scan_one_push_gives_frame_spans_lines_and_first_lines) {
     const Outcome out = run_whole("a\n---\nb\n---\n");
     FA_CHECK(out.ok);
     FA_CHECK(out.refs.size() == 2);
@@ -267,20 +278,45 @@ FA_TEST(scan_final_counts_an_unterminated_last_line) {
     }
 }
 
-FA_TEST(scan_final_with_an_open_frame_is_an_error) {
+FA_TEST(scan_final_drops_an_open_frame_and_end_reports_it) {
+    Outcome out;
+    Scanner scanner("lines-test");
+    FA_CHECK(scanner.push("a\n---\nb\nc\n", true, out.refs, out.err));
+    FA_CHECK(out.refs.size() == 1);
+    const ScanEnd end = scanner.end();
+    FA_CHECK(end.dropped_tail);
+    FA_CHECK(end.frames == 1);
+    FA_CHECK(!scanner.failed());
+
+    Scanner clean("lines-test");
+    FA_CHECK(clean.push("a\n---\n", true, out.refs, out.err));
+    FA_CHECK((clean.end() == ScanEnd{false, 1}));  // nothing was cut: no dropped tail
+}
+
+FA_TEST(scan_end_before_the_final_push_is_an_error) {
+    Outcome out;
+    Scanner scanner("lines-test");
+    FA_CHECK_THROWS(scanner.end(), FormatError);
+    FA_CHECK(scanner.push("a\n---\n", false, out.refs, out.err));
+    FA_CHECK_THROWS(scanner.end(), FormatError);
+}
+
+FA_TEST(scan_final_with_no_complete_frame_is_an_error_naming_no_frame) {
     Outcome out;
     Scanner scanner("lines-test");
     FA_CHECK(!scanner.push("a\nb\n", true, out.refs, out.err));
-    FA_CHECK(out.err.frame == 1);
-    FA_CHECK(out.err.text.find("cut short") != std::string::npos);
+    FA_CHECK(out.err.frame == 0);
+    FA_CHECK(out.err.text.find("no complete frame") != std::string::npos);
     FA_CHECK(out.refs.empty());
+
+    FA_CHECK(!run_whole("").ok);  // an empty input has no complete frame either
 }
 
 FA_TEST(scan_error_names_the_frame_and_is_sticky) {
     Outcome out;
     Scanner scanner("lines-test");
     FA_CHECK(!scanner.push("a\n---\nb\n!x\n---\n", false, out.refs, out.err));
-    FA_CHECK(out.refs.size() == 1);  // the frame before the error is kept
+    FA_CHECK(out.refs.size() == 1);  // the frame before the error is in `out`, to be discarded
     FA_CHECK(out.err.frame == 2);
     FA_CHECK(scanner.failed());
     ScanError again;
@@ -289,19 +325,172 @@ FA_TEST(scan_error_names_the_frame_and_is_sticky) {
     FA_CHECK(out.refs.size() == 1);
 }
 
-FA_TEST(scan_a_closing_line_with_no_frame_is_an_error_in_frame_one) {
-    const Outcome out = run_whole("---\n");
-    FA_CHECK(!out.ok);
-    FA_CHECK(out.err.frame == 1);
+FA_TEST(scan_error_rolls_the_cursor_back_to_before_the_failing_push) {
+    Outcome good;
+    Scanner scanner("lines-test");
+    FA_CHECK(scanner.push("a\n---\n", false, good.refs, good.err));
+    const Cursor before = scanner.cursor();
+    FA_CHECK(before.frames == 1);
+
+    std::vector<FrameRef> refs;
+    ScanError err;
+    FA_CHECK(!scanner.push("b\n---\nc\n!x\n", false, refs, err));
+    FA_CHECK(err.frame == 3);  // frame 2 closed in this push; "c" opens frame 3, which fails
+    FA_CHECK(refs.size() == 1);  // the pushed frame 2 is in `refs`, to be discarded
+    // The cursor is the one before the push: frames, offset and line do not count the refs.
+    FA_CHECK(scanner.cursor().frames == before.frames);
+    FA_CHECK(scanner.cursor().offset == before.offset);
+    FA_CHECK(scanner.cursor().line == before.line);
+    FA_CHECK(scanner.cursor().state == before.state);
+    FA_CHECK(scanner.cursor().scratch == before.scratch);
+    FA_CHECK((scanner.cursor().flags & Cursor::kFailed) != 0);
+    FA_CHECK(scanner.failed());
+
+    // Resuming from the last good cursor and feeding the same bytes repeats the error.
+    Scanner resumed("lines-test", &before);
+    std::vector<FrameRef> again_refs;
+    ScanError again;
+    FA_CHECK(!resumed.push("b\n---\nc\n!x\n", false, again_refs, again));
+    FA_CHECK(again == err);
 }
 
-FA_TEST(scan_max_frame_bytes_is_an_error_naming_the_frame) {
-    ScanOptions options;
-    options.max_frame_bytes = 6;
-    const Outcome out = run_whole("a\n---\nbbbbbb\n---\n", "lines-test", options);
-    FA_CHECK(!out.ok);
-    FA_CHECK(out.err.frame == 2);
-    FA_CHECK(out.refs.size() == 1);  // the first frame, six bytes, fits
+FA_TEST(scan_a_cursor_saved_after_an_error_repeats_it_or_refuses) {
+    Outcome out;
+    Scanner scanner("lines-test");
+    FA_CHECK(scanner.push("a\n---\n", false, out.refs, out.err));
+    FA_CHECK(!scanner.push("b\n!x\n", false, out.refs, out.err));
+    const ScanError failure = out.err;
+    const Cursor failed_cursor = scanner.cursor();
+    FA_CHECK((failed_cursor.flags & Cursor::kFailed) != 0);
+
+    // The same bytes, fed again, repeat the error.
+    Scanner same("lines-test", &failed_cursor);
+    FA_CHECK(same.failed());
+    std::vector<FrameRef> refs;
+    ScanError repeated;
+    FA_CHECK(!same.push("b\n!x\n", false, refs, repeated));
+    FA_CHECK(repeated == failure);
+
+    // Other bytes do not get past the failed state: the scanner refuses them.
+    Scanner other("lines-test", &failed_cursor);
+    ScanError refused;
+    FA_CHECK(!other.push("c\n---\n", true, refs, refused));
+    FA_CHECK(refused.frame == 2);
+    FA_CHECK(refused.text.find("do not repeat") != std::string::npos);
+    FA_CHECK(other.cursor().offset == failed_cursor.offset);
+    FA_CHECK(refs.empty());  // a refused push adds nothing to `out`
+}
+
+FA_TEST(scan_a_forged_cursor_is_rejected) {
+    Cursor c = forged(0, 0, 1);
+    Scanner valid("lines-test", &c);  // a fresh cursor is valid
+    FA_CHECK(valid.cursor().line == 1);
+
+    Cursor version = forged(0, 0, 1);
+    version.version = 2;
+    FA_CHECK_THROWS(Scanner("lines-test", &version), FormatError);
+
+    Cursor wrong_format = forged(0, 0, 1);
+    wrong_format.format = 0;
+    FA_CHECK_THROWS(Scanner("lines-test", &wrong_format), FormatError);
+
+    Cursor flags = forged(0, 0, 1);
+    flags.flags = 8;
+    FA_CHECK_THROWS(Scanner("lines-test", &flags), FormatError);
+
+    Cursor finished_failed = forged(0, 0, 1);
+    finished_failed.flags = Cursor::kFinished | Cursor::kFailed;
+    FA_CHECK_THROWS(Scanner("lines-test", &finished_failed), FormatError);
+
+    Cursor tail_without_final = forged(0, 0, 1);
+    tail_without_final.flags = Cursor::kDroppedTail;
+    FA_CHECK_THROWS(Scanner("lines-test", &tail_without_final), FormatError);
+
+    Cursor line_zero = forged(0, 0, 0);
+    FA_CHECK_THROWS(Scanner("lines-test", &line_zero), FormatError);
+
+    Cursor bad_state = forged(0, 0, 1);
+    bad_state.state = 2;
+    FA_CHECK_THROWS(Scanner("lines-test", &bad_state), FormatError);
+
+    Cursor closed_with_scratch = forged(0, 0, 1);
+    closed_with_scratch.scratch[0] = 5;
+    FA_CHECK_THROWS(Scanner("lines-test", &closed_with_scratch), FormatError);
+
+    // An open frame that starts after the offset: start > end of the input.
+    Cursor start_past_offset = forged(0, 5, 2);
+    start_past_offset.state = 1;
+    start_past_offset.scratch = {10, 1, 0, 0};
+    FA_CHECK_THROWS(Scanner("lines-test", &start_past_offset), FormatError);
+
+    // An open frame whose first line is not consumed yet.
+    Cursor first_line_past_line = forged(0, 5, 2);
+    first_line_past_line.state = 1;
+    first_line_past_line.scratch = {0, 3, 0, 0};
+    FA_CHECK_THROWS(Scanner("lines-test", &first_line_past_line), FormatError);
+
+    Cursor first_line_zero = forged(0, 5, 2);
+    first_line_zero.state = 1;
+    first_line_zero.scratch = {0, 0, 0, 0};
+    FA_CHECK_THROWS(Scanner("lines-test", &first_line_zero), FormatError);
+
+    Cursor unused_scratch = forged(0, 5, 2);
+    unused_scratch.state = 1;
+    unused_scratch.scratch = {0, 1, 7, 0};
+    FA_CHECK_THROWS(Scanner("lines-test", &unused_scratch), FormatError);
+
+    Cursor finished_open = forged(0, 5, 2);
+    finished_open.state = 1;
+    finished_open.scratch = {0, 1, 0, 0};
+    finished_open.flags = Cursor::kFinished;
+    FA_CHECK_THROWS(Scanner("lines-test", &finished_open), FormatError);
+
+    // A frame count past 32 bits: its numbers would wrap.
+    Cursor too_many = forged(std::uint64_t{1} << 32, 0, 1);
+    FA_CHECK_THROWS(Scanner("lines-test", &too_many), FormatError);
+
+    // A valid open frame is accepted.
+    Cursor open = forged(0, 6, 2);
+    open.state = 1;
+    open.scratch = {0, 1, 0, 0};
+    Scanner accepted("lines-test", &open);
+    FA_CHECK(accepted.cursor().state == 1);
+}
+
+FA_TEST(scan_a_forged_frame_count_cannot_wrap_the_frame_numbers) {
+    // The last frame number is 2^32 - 1: one more frame is an error, not frame 0.
+    Cursor last = forged(0xFFFFFFFEull, 0, 1);
+    Scanner scanner("lines-test", &last);
+    std::vector<FrameRef> refs;
+    ScanError err;
+    FA_CHECK(!scanner.push("a\n---\nb\n---\n", true, refs, err));
+    FA_CHECK(refs.size() == 1);
+    if (refs.size() == 1) {
+        FA_CHECK(refs[0].number == 0xFFFFFFFFu);
+    }
+    FA_CHECK(err.frame == 0);
+    FA_CHECK(err.text.find("32-bit") != std::string::npos);
+}
+
+FA_TEST(scan_a_long_line_in_one_byte_pushes_is_linear) {
+    // A 1 MB line fed a byte at a time: the work must not grow with the square of its length.
+    const std::string input = std::string(std::size_t{1} << 20, 'a') + "\n---\n";
+    std::vector<FrameRef> refs;
+    ScanError err;
+    Stream stream("lines-test");
+    const auto t0 = std::chrono::steady_clock::now();
+    for (std::size_t i = 0; i < input.size(); ++i) {
+        const bool final = i + 1 == input.size();
+        FA_CHECK(stream.push(std::string_view(input).substr(i, 1), final, refs, err));
+    }
+    const auto elapsed = std::chrono::steady_clock::now() - t0;
+    FA_CHECK(refs.size() == 1);
+    FA_CHECK(elapsed < std::chrono::seconds(1));
+    if (!(elapsed < std::chrono::seconds(1))) {
+        std::printf("    1 MB line in 1-byte pushes took %lld ms\n",
+                    static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                               elapsed).count()));
+    }
 }
 
 FA_TEST(scan_bom_is_skipped_and_its_bytes_count) {
@@ -322,23 +511,13 @@ FA_TEST(scan_a_partial_bom_at_final_is_text) {
     Scanner scanner("lines-test");
     FA_CHECK(scanner.push("\xEF\xBB", false, out.refs, out.err));
     FA_CHECK(scanner.cursor().offset == 0);
-    // Final: the two bytes are an unterminated line of text, so a frame opens and is cut.
+    // Final: the two bytes are an unterminated line of text: no frame is complete.
     FA_CHECK(!scanner.push("\xEF\xBB", true, out.refs, out.err));
-    FA_CHECK(out.err.frame == 1);
+    FA_CHECK(out.err.frame == 0);
 }
 
 FA_TEST(scan_unknown_format_throws) {
-    FA_CHECK_THROWS(Scanner("no-such-format"), fastatoms::io::FormatError);
-}
-
-FA_TEST(scan_cursor_of_another_format_or_version_throws) {
-    Cursor cursor;
-    cursor.format = 99;
-    FA_CHECK_THROWS(Scanner("lines-test", {}, &cursor), fastatoms::io::FormatError);
-    Cursor newer;
-    newer.format = 1;
-    newer.version = 2;
-    FA_CHECK_THROWS(Scanner("lines-test", {}, &newer), fastatoms::io::FormatError);
+    FA_CHECK_THROWS(Scanner("no-such-format"), FormatError);
 }
 
 FA_TEST(scan_cursor_bytes_have_a_fixed_layout_and_round_trip) {
@@ -427,6 +606,8 @@ FA_TEST(scan_stream_matches_the_scanner_on_split_input) {
     }
 }
 
+#endif  // FASTATOMS_SCAN_TEST_FORMAT
+
 // The frame readers take one frame each. A span that holds more is an error, so
 // a caller that hands over the wrong span finds out.
 
@@ -440,6 +621,10 @@ FA_TEST(frame_reader_xyz_holds_exactly_one_frame) {
     FA_CHECK_THROWS(fastatoms::io::read_xyz_frame(one + one, {}, {}, 1), FormatError);
     FA_CHECK_THROWS(fastatoms::io::read_xyz_frame(one + "junk\n", {}, {}, 1), FormatError);
 }
+
+FA_TEST(frame_reader_xyz_rejects_an_empty_span) {
+    FA_CHECK_THROWS(fastatoms::io::read_xyz_frame("", {}, {}, 1), FormatError);
+}
 #endif
 
 #ifdef FASTATOMS_WITH_LAMMPS
@@ -447,6 +632,17 @@ namespace {
 const char* const kDumpFrame =
     "ITEM: TIMESTEP\n5\nITEM: NUMBER OF ATOMS\n1\nITEM: BOX BOUNDS pp pp pp\n0 10\n0 10\n0 10\n"
     "ITEM: ATOMS id type x y z\n1 1 0 0 0\n";
+
+/// The message of the FormatError `call` throws, or "" when it does not throw.
+template <typename Call>
+std::string error_text(Call call) {
+    try {
+        call();
+    } catch (const FormatError& e) {
+        return e.what();
+    }
+    return "";
+}
 }  // namespace
 
 FA_TEST(frame_reader_lammps_rejects_a_second_timestep) {
@@ -458,6 +654,31 @@ FA_TEST(frame_reader_lammps_rejects_a_second_timestep) {
                     FormatError);
     // A frame must start with its TIMESTEP line.
     FA_CHECK_THROWS(fastatoms::io::read_lammps_dump_frame("\n" + frame, {}, {}, 1), FormatError);
+}
+
+FA_TEST(frame_reader_lammps_reports_the_frame_fault_not_the_second_timestep) {
+    // Frame 1 repeats NUMBER OF ATOMS (the fault), and frame 2 is valid. The span of
+    // frame 1 runs into frame 2. The error is the fault, as the whole-file reader
+    // at 123ee9d reports it: "repeated ITEM: NUMBER OF ATOMS in one frame", on the
+    // second NUMBER line (line 5).
+    const std::string bad =
+        "ITEM: TIMESTEP\n5\nITEM: NUMBER OF ATOMS\n1\nITEM: NUMBER OF ATOMS\n1\n"
+        "ITEM: BOX BOUNDS pp pp pp\n0 10\n0 10\n0 10\nITEM: ATOMS id type x y z\n1 1 0 0 0\n";
+    const std::string frame2 =
+        "ITEM: TIMESTEP\n6\nITEM: NUMBER OF ATOMS\n1\nITEM: BOX BOUNDS pp pp pp\n0 10\n0 10\n0 10\n"
+        "ITEM: ATOMS id type x y z\n1 1 0 0 0\n";
+    const std::string span_error =
+        error_text([&] { (void)fastatoms::io::read_lammps_dump_frame(bad + frame2, {}, {}, 1); });
+    FA_CHECK(span_error.find("repeated ITEM: NUMBER OF ATOMS in one frame") != std::string::npos);
+    FA_CHECK(span_error.find("line 5") != std::string::npos);
+    FA_CHECK(span_error.find("second ITEM: TIMESTEP") == std::string::npos);
+    const std::string whole_error =
+        error_text([&] { (void)fastatoms::io::read_lammps_dump(bad + frame2, {}); });
+    FA_CHECK(span_error == whole_error);
+}
+
+FA_TEST(frame_reader_lammps_rejects_an_empty_span) {
+    FA_CHECK_THROWS(fastatoms::io::read_lammps_dump_frame("", {}, {}, 1), FormatError);
 }
 
 FA_TEST(frame_reader_lammps_strips_a_bom_at_the_file_start_only) {
@@ -482,6 +703,10 @@ FA_TEST(frame_reader_xdatcar_holds_exactly_one_frame) {
     FA_CHECK_THROWS(fastatoms::io::read_xdatcar_frame(frame + frame, {}, {}, 1), FormatError);
     FA_CHECK_THROWS(fastatoms::io::read_xdatcar_frame(frame + "0.5 0.5 0.5\n", {}, {}, 1),
                     FormatError);
+}
+
+FA_TEST(frame_reader_xdatcar_rejects_an_empty_span) {
+    FA_CHECK_THROWS(fastatoms::io::read_xdatcar_frame("", {}, {}, 1), FormatError);
 }
 #endif
 

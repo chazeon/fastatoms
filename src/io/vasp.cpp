@@ -742,6 +742,9 @@ Atoms read_xdatcar_frame(std::string_view frame, std::string_view header,
     // Messages name the file line of index i: first_line is index 0 of the frame.
     const std::size_t file_base = static_cast<std::size_t>(first_line) - 1;
     const Lines lines(frame);
+    if (lines.size() == 0) {
+        throw FormatError("vasp: XDATCAR frame is empty");
+    }
     std::size_t i = 0;
     std::optional<Header> parsed;
     if (!header.empty()) {

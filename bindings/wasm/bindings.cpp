@@ -13,6 +13,7 @@
 ///    its message (take_error). Nothing throws into JS from C++; the TS layer
 ///    checks take_error() after each call and throws the Error itself.
 
+#include <algorithm>
 #include <array>
 #include <cerrno>
 #include <cmath>
@@ -1023,22 +1024,42 @@ fa::Atoms niggli_reduce_js(const fa::Atoms& atoms, double symprec) {
 
 // ---------------------------------------------------------------------------
 // Frame scanner (io::scan). JS pushes bytes and gets the frame refs back as one
-// Float64Array, six numbers per frame:
-//   [number, start, end, timestep | NaN, header start | -1, header end | -1]
+// Float64Array, seven numbers per frame:
+//   [number, start, end, timestep | NaN, header start | -1, header end | -1, first line]
 // Offsets are byte offsets from the start of the input (a BOM included).
 // ---------------------------------------------------------------------------
+
+/// The input bytes of a push. It grows by doubling, and its new storage is not
+/// zero-filled: a std::vector resize would fill it on every growth.
+class InputBuffer {
+public:
+    /// Storage for at least `n` bytes. Growing it may grow the wasm memory.
+    unsigned char* reserve(std::size_t n) {
+        if (n > capacity_) {
+            const std::size_t next = std::max(n, 2 * capacity_);
+            data_.reset(new unsigned char[next]);  // default-initialised: not zero-filled
+            capacity_ = next;
+        }
+        return data_.get();
+    }
+
+    [[nodiscard]] const unsigned char* data() const noexcept { return data_.get(); }
+    [[nodiscard]] std::size_t capacity() const noexcept { return capacity_; }
+
+private:
+    std::unique_ptr<unsigned char[]> data_;
+    std::size_t capacity_{0};
+};
 
 /// A scanner for JS. The constructor does not throw: a failed start records
 /// its error, and the TS layer raises it right after the `new`. A scanner
 /// that did not start fails every call.
 class JsScanner {
 public:
-    JsScanner(std::string format, double max_frame_bytes, const val& cursor) {
+    JsScanner(std::string format, const val& cursor) {
         guarded([&] {
-            fa::io::scan::ScanOptions options;
-            options.max_frame_bytes = static_cast<std::uint64_t>(max_frame_bytes);
             if (cursor.isUndefined() || cursor.isNull()) {
-                stream_ = std::make_unique<fa::io::scan::Stream>(format, options);
+                stream_ = std::make_unique<fa::io::scan::Stream>(format);
                 return;
             }
             const std::string bytes = bytes_in(cursor);
@@ -1047,7 +1068,7 @@ public:
             if (!fa::io::scan::Cursor::from_bytes(bytes, resume, err)) {
                 throw fa::io::FormatError("scan: " + err.text);
             }
-            stream_ = std::make_unique<fa::io::scan::Stream>(format, options, &resume);
+            stream_ = std::make_unique<fa::io::scan::Stream>(format, &resume);
         });
     }
 
@@ -1055,17 +1076,14 @@ public:
     /// grow the wasm memory, so JS fetches its heap view after this call.
     std::uintptr_t input_buffer(std::size_t n) {
         return guarded([&]() -> std::uintptr_t {
-            if (input_.size() < n) {
-                input_.resize(n);
-            }
-            return reinterpret_cast<std::uintptr_t>(input_.data());
+            return reinterpret_cast<std::uintptr_t>(input_.reserve(n));
         });
     }
 
     /// Pushes the first `n` bytes of the input buffer (written by JS).
     val push_input(std::size_t n, bool final) {
         return guarded([&]() -> val {
-            if (n > input_.size()) {
+            if (n > input_.capacity()) {
                 throw std::invalid_argument("scan: push length is larger than the input buffer");
             }
             return push_view(std::string_view(reinterpret_cast<const char*>(input_.data()), n), final);
@@ -1073,16 +1091,37 @@ public:
     }
 
     /// Pushes a Uint8Array. A view on the wasm heap is read by address, so it is
-    /// safe when the input buffer grows (prepare_source / copy_in).
+    /// safe when the input buffer grows (prepare_source / copy_in). A view over
+    /// the scanner's own input buffer is refused: refilling the buffer would
+    /// overwrite the bytes being read, so the caller pushes a copy.
     val push_bytes(const val& chunk, bool final) {
         return guarded([&]() -> val {
             const Source src = prepare_source<unsigned char>(chunk);
             const std::size_t n = js_length(chunk);
-            if (input_.size() < n) {
-                input_.resize(n);
+            if (src.on_heap && n > 0) {
+                const std::uintptr_t own = reinterpret_cast<std::uintptr_t>(input_.data());
+                const std::uintptr_t begin = src.heap_address;
+                if (begin < own + input_.capacity() && own < begin + n) {
+                    throw std::invalid_argument(
+                        "scan: pushBytes was given a view on the scanner's own input buffer; push a copy");
+                }
             }
-            copy_in(src, input_.data(), n);
+            copy_in(src, input_.reserve(n), n);
             return push_view(std::string_view(reinterpret_cast<const char*>(input_.data()), n), final);
+        });
+    }
+
+    /// The outcome of the final push: { droppedTail, frames }.
+    val end() {
+        return guarded([&]() -> val {
+            if (!stream_) {
+                throw std::logic_error("scan: the scanner did not start");
+            }
+            const fa::io::scan::ScanEnd outcome = stream_->end();
+            val out = val::object();
+            out.set("droppedTail", outcome.dropped_tail);
+            out.set("frames", static_cast<double>(outcome.frames));
+            return out;
         });
     }
 
@@ -1109,7 +1148,7 @@ private:
         }
         constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
         std::vector<double> flat;
-        flat.reserve(6 * refs.size());
+        flat.reserve(7 * refs.size());
         for (const fa::io::scan::FrameRef& r : refs) {
             flat.push_back(static_cast<double>(r.number));
             flat.push_back(static_cast<double>(r.span.start));
@@ -1117,12 +1156,13 @@ private:
             flat.push_back(r.has_timestep ? static_cast<double>(r.timestep) : kNaN);
             flat.push_back(r.has_header ? static_cast<double>(r.header.start) : -1.0);
             flat.push_back(r.has_header ? static_cast<double>(r.header.end) : -1.0);
+            flat.push_back(static_cast<double>(r.first_line));
         }
         return float64_copy(flat.data(), flat.size());
     }
 
     std::unique_ptr<fa::io::scan::Stream> stream_;
-    std::vector<unsigned char> input_;
+    InputBuffer input_;
 };
 
 }  // namespace
@@ -1162,10 +1202,11 @@ EMSCRIPTEN_BINDINGS(fastatoms) {
     function("takeError", &take_error);
     function("takeErrorFrame", &take_error_frame);
     class_<JsScanner>("Scanner")
-        .constructor<std::string, double, val>()
+        .constructor<std::string, val>()
         .function("inputBuffer", &JsScanner::input_buffer)
         .function("pushInput", &JsScanner::push_input)
         .function("pushBytes", &JsScanner::push_bytes)
+        .function("end", &JsScanner::end)
         .function("getCursor", &JsScanner::get_cursor);
     function("fromArrays", &from_arrays_js);
 #ifdef FASTATOMS_WITH_NEIGHBORS

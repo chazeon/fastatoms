@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
-// The frame scanner: split invariance, resume from a cursor, framing errors and
-// input that is a view on the wasm heap. The format is the test machine
-// "lines-test", where a frame ends at a line `---`.
+// The frame scanner: split invariance, resume from a cursor, framing errors,
+// end(), dispose(), names, forged cursors and input that is a view on the wasm
+// heap. The format is the test machine "lines-test", where a frame ends at a
+// line `---`; the build must be a test build (build-wasm.sh --test).
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { FrameError, init, Scanner } from "../dist/index.js";
@@ -96,6 +97,32 @@ function cursorOffset(cursor) {
   return Number(new DataView(cursor.buffer, cursor.byteOffset, cursor.byteLength).getBigUint64(24, true));
 }
 
+/** A cursor of 72 bytes with the given fields (the layout of io::scan::Cursor). */
+function cursorWith({
+  version = 1,
+  format = 1,
+  state = 0,
+  flags = 0,
+  frames = 0,
+  offset = 0,
+  line = 1,
+  scratch = [0, 0, 0, 0],
+}) {
+  const out = new Uint8Array(72);
+  const view = new DataView(out.buffer);
+  view.setUint32(0, version, true);
+  view.setUint32(4, format, true);
+  view.setUint32(8, state, true);
+  view.setUint32(12, flags, true);
+  view.setBigUint64(16, BigInt(frames), true);
+  view.setBigUint64(24, BigInt(offset), true);
+  view.setBigUint64(32, BigInt(line), true);
+  scratch.forEach((v, k) => {
+    view.setBigUint64(40 + 8 * k, BigInt(v), true);
+  });
+  return out;
+}
+
 test("refs are the same for every split into two to four chunks, and byte by byte", () => {
   const next = rng(2024);
   for (let trial = 0; trial < 80; trial++) {
@@ -137,12 +164,12 @@ test("a scanner resumed from a cursor after any prefix gives the same refs", () 
   }
 });
 
-test("refs carry the byte range of each frame, counting a BOM, with null timestep and header", () => {
-  // The BOM is 3 bytes, then "a\r\n---\n" (7 bytes) and "b\r---\r" (6 bytes).
+test("refs carry the byte range, the first line, and null timestep and header; a BOM counts", () => {
+  // The BOM is 3 bytes, then "a\r\n---\n" (7 bytes, lines 1-2) and "b\r---\r" (6 bytes, lines 3-4).
   const refs = run([withBom(bytes("a\r\n---\nb\r---\r"))]);
   assert.deepEqual(refs, [
-    { number: 1, start: 3, end: 10, timestep: null, header: null },
-    { number: 2, start: 10, end: 16, timestep: null, header: null },
+    { number: 1, start: 3, end: 10, timestep: null, header: null, firstLine: 1 },
+    { number: 2, start: 10, end: 16, timestep: null, header: null, firstLine: 3 },
   ]);
 });
 
@@ -161,23 +188,96 @@ test("a framing error throws a FrameError naming its frame, and the scanner stay
   assert.throws(() => scanner.push(bytes("---\n"), true), FrameError);
 });
 
-test("a frame still open at the final push is an error in frame 1", () => {
+test("a frame still open at the final push is dropped, and end() reports it", () => {
+  const scanner = new Scanner("lines-test");
+  assert.equal(scanner.push(bytes("a\n---\nb\nc\n"), true).length, 1);
+  assert.deepEqual(scanner.end(), { droppedTail: true, frames: 1 });
+
+  const clean = new Scanner("lines-test");
+  clean.push(bytes("a\n---\n"), true);
+  assert.deepEqual(clean.end(), { droppedTail: false, frames: 1 });
+});
+
+test("an input with no complete frame at its final push is a FrameError naming no frame", () => {
   const scanner = new Scanner("lines-test");
   assert.throws(
     () => scanner.push(bytes("a\nb\n"), true),
-    (error) => error instanceof FrameError && error.frame === 1,
+    (error) => error instanceof FrameError && error.frame === null && /no complete frame/.test(error.message),
   );
 });
 
-test("an unknown format and a cursor of the wrong version are FrameErrors", () => {
+test("end() before the final push is a FrameError", () => {
+  const scanner = new Scanner("lines-test");
+  assert.throws(() => scanner.end(), FrameError);
+  scanner.push(bytes("a\n---\n"), false);
+  assert.throws(() => scanner.end(), FrameError);
+});
+
+test("an unknown format and a cursor of the wrong version are FrameErrors naming no frame", () => {
   assert.throws(
     () => new Scanner("no-such-format"),
-    (error) => error instanceof FrameError && error.frame === 0,
+    (error) => error instanceof FrameError && error.frame === null,
   );
   const newer = new Uint8Array(72);
   newer[0] = 2;
   assert.throws(() => new Scanner("lines-test", {}, newer), FrameError);
   assert.throws(() => new Scanner("lines-test", {}, new Uint8Array(5)), FrameError);
+});
+
+test("a forged cursor is a FrameError: a start past the offset, a frame count past 32 bits", () => {
+  // An open frame that starts at byte 10, past offset 0.
+  const startPastOffset = cursorWith({ state: 1, line: 1, scratch: [10, 1, 0, 0] });
+  assert.throws(() => new Scanner("lines-test", {}, startPastOffset), FrameError);
+  // A frame count of 2^32 would wrap the frame numbers.
+  const tooMany = cursorWith({ frames: 2 ** 32, line: 1 });
+  assert.throws(() => new Scanner("lines-test", {}, tooMany), FrameError);
+  // A line of 0: lines are numbered from 1.
+  assert.throws(() => new Scanner("lines-test", {}, cursorWith({ line: 0 })), FrameError);
+  // A valid one is accepted.
+  assert.equal(new Scanner("lines-test", {}, cursorWith({ line: 1 })).cursor.length, 72);
+});
+
+test("the last frame number cannot wrap: one more frame is a FrameError", () => {
+  const scanner = new Scanner("lines-test", {}, cursorWith({ frames: 2 ** 32 - 1, line: 1 }));
+  assert.throws(
+    () => scanner.push(bytes("a\n---\n"), true),
+    (error) => error instanceof FrameError && error.frame === null && /32-bit/.test(error.message),
+  );
+});
+
+test("a name is prepended to the messages of the scanner's errors", () => {
+  assert.throws(
+    () => new Scanner("no-such-format", { name: "traj.lammpstrj" }),
+    (error) => error instanceof FrameError && error.message.startsWith("traj.lammpstrj: "),
+  );
+  const scanner = new Scanner("lines-test", { name: "traj.xyz" });
+  assert.throws(
+    () => scanner.push(bytes("!bad\n---\n"), true),
+    (error) => error instanceof FrameError && error.frame === 1 && error.message === "traj.xyz: line 1: bad line",
+  );
+});
+
+test("dispose() frees the scanner: a later call is a FrameError, and a second dispose is harmless", () => {
+  const scanner = new Scanner("lines-test");
+  scanner.push(bytes("a\n---\n"), false);
+  scanner.dispose();
+  scanner.dispose();
+  assert.throws(() => scanner.push(bytes("a\n---\n"), true), FrameError);
+  assert.throws(() => scanner.end(), FrameError);
+  assert.throws(() => scanner.cursor, FrameError);
+});
+
+test("pushBytes refuses a view on the scanner's own input buffer", () => {
+  const mod = requireModule();
+  const raw = new mod.Scanner("lines-test", null);
+  try {
+    const at = raw.inputBuffer(8);
+    const view = mod.HEAPU8.subarray(at, at + 4);
+    raw.pushBytes(view, false);
+    assert.match(mod.takeError(), /own input buffer/);
+  } finally {
+    raw.delete();
+  }
 });
 
 test("input that is a view on the wasm heap is read correctly", () => {

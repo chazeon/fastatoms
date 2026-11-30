@@ -60,7 +60,6 @@ export interface RawModule {
   /** The frame scanner (io::scan). `cursor` is the bytes of a saved cursor, or null. */
   Scanner: new (
     format: string,
-    maxFrameBytes: number,
     cursor: Uint8Array | null,
   ) => RawScanner;
   fromArrays(
@@ -109,7 +108,7 @@ export interface RawModule {
 }
 
 /**
- * The embind frame scanner. Refs come back as one Float64Array with six numbers
+ * The embind frame scanner. Refs come back as one Float64Array with seven numbers
  * per frame (see scan.ts). The handle is freed with delete().
  */
 export interface RawScanner {
@@ -119,6 +118,8 @@ export interface RawScanner {
   pushInput(n: number, final: boolean): Float64Array;
   /** Pushes a Uint8Array, including one that is a view on the wasm heap. */
   pushBytes(chunk: Uint8Array, final: boolean): Float64Array;
+  /** The outcome of the final push. Throws (records an error) before it. */
+  end(): { droppedTail: boolean; frames: number };
   /** The cursor bytes. */
   getCursor(): Uint8Array;
   delete(): void;

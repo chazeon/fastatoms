@@ -13,7 +13,9 @@ class InputError(ValueError): ...
 class FormatError(ValueError): ...
 
 class FrameError(ValueError):
-    """A framing error from ``scan.Scanner.push``. Its ``frame`` attribute is the frame it names, 0 for none."""
+    """A scanner error: a framing error from ``scan.Scanner.push``, an unknown format, a bad
+    cursor, or ``end()`` before the final push. Its ``frame`` attribute is the frame it names,
+    or None when it names none. A scanner's ``name`` is prepended to the message."""
 
 class Atoms:
     info: dict[str, Any]
@@ -222,10 +224,13 @@ class scan:
         come next. Offsets count from the start of the input, a BOM included.
         """
 
-        def __init__(self, format: str, cursor: bytes | None = None) -> None: ...
+        def __init__(self, format: str, cursor: bytes | None = None, name: str | None = None) -> None: ...
         def push(self, data: bytes | memoryview | Any, final: bool) -> NDArray[Any]:
-            """Frames completed by ``data``: an (m, 6) float64 array of number, start, end,
-            timestep (NaN if none), header start and header end (-1 if none)."""
+            """Frames completed by ``data``: an (m, 7) float64 array of number, start, end,
+            timestep (NaN if none), header start and header end (-1 if none), first line."""
+            ...
+        def end(self) -> dict[str, Any]:
+            """The outcome of the final push: ``{"dropped_tail": bool, "frames": int}``."""
             ...
         @property
         def cursor(self) -> bytes: ...

@@ -21,7 +21,7 @@ export { init, Atoms, io };
 export type { EmscriptenFactory };
 export * as symmetry from "./symmetry.js";
 export { FrameError, Scanner } from "./scan.js";
-export type { ByteRange, FrameRef, ScanOptions } from "./scan.js";
+export type { ByteRange, FrameRef, ScanEnd, ScanOptions } from "./scan.js";
 export type { ArrayInfo, ArrayKind, FromArraysOptions, Vec3 } from "./atoms.js";
 export type { IndexResult, IOInput, IOOptions, TextInput, WriteOptions as IOWriteOptions } from "./io.js";
 

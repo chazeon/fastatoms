@@ -1833,6 +1833,9 @@ void append_frame(std::string& out, const Atoms& atoms, const XyzWriteOptions& o
 Atoms read_xyz_frame(std::string_view frame, [[maybe_unused]] std::string_view header,
                      const XyzReadOptions& options, std::uint64_t first_line) {
     const LineIndex lines(frame);
+    if (lines.size() == 0) {
+        throw FormatError("xyz: the frame is empty");
+    }
     // The span is one frame: its count line through its last VEC line. Only blank
     // lines may follow, so a second frame in the span is an error, not ignored.
     const std::size_t end =

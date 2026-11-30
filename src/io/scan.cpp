@@ -2,6 +2,7 @@
 #include "fastatoms/io/scan.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -21,8 +22,6 @@ namespace fastatoms::io::scan {
 // ---------------------------------------------------------------------------
 
 namespace {
-
-constexpr std::uint32_t kLinesTestId = 1;
 
 void put_u32(std::string& out, std::uint32_t v) {
     for (int k = 0; k < 4; ++k) {
@@ -102,17 +101,19 @@ bool Cursor::from_bytes(std::string_view bytes, Cursor& out, ScanError& err) {
 // ---------------------------------------------------------------------------
 
 namespace detail {
+
+#ifdef FASTATOMS_SCAN_TEST_FORMAT
 namespace {
+
+constexpr std::uint32_t kLinesTestId = 1;
 
 /// The test machine, "lines-test": a frame is the lines up to a line that is
 /// exactly "---" (inclusive). A line starting with '!' is an error, and so is
-/// a "---" with no lines before it, or a frame still open at the final push.
-/// It exercises the plumbing (partial lines, CR, errors, cursors) without a
-/// format grammar.
+/// a "---" with no lines before it. A frame still open at the final push is
+/// dropped. It exercises the plumbing (partial lines, CR, errors, cursors)
+/// without a format grammar. Built only with FASTATOMS_SCAN_TEST_FORMAT.
 class LinesTest final : public Machine {
 public:
-    explicit LinesTest(const ScanOptions& options) : max_frame_bytes_(options.max_frame_bytes) {}
-
     bool line(const Line& ln, Sink& sink) override {
         const bool closes = ln.text == "---";
         if (closes && !open_) {
@@ -127,57 +128,87 @@ public:
             start_ = ln.start;
             first_line_ = ln.number;
         }
-        if (max_frame_bytes_ != 0 && ln.end - start_ > max_frame_bytes_) {
-            return sink.fail("line " + std::to_string(ln.number) +
-                             ": frame is longer than max_frame_bytes");
-        }
         if (closes) {
             open_ = false;
             FrameRef ref;
             ref.span = Span{start_, ln.end};
             ref.first_line = first_line_;
-            sink.frame(ref);
+            return sink.frame(ref);
         }
         return true;
     }
 
-    bool finish(Sink& sink) override {
-        if (open_) {
-            return sink.fail("line " + std::to_string(first_line_) +
-                             ": frame is cut short, its '---' line is missing");
-        }
+    bool finish(Sink& /*sink*/, bool& dropped_tail) override {
+        dropped_tail = open_;
+        open_ = false;
         return true;
     }
 
     void save(Cursor& cursor) const override {
         cursor.state = open_ ? 1 : 0;
-        cursor.scratch[0] = start_;
-        cursor.scratch[1] = first_line_;
+        cursor.scratch = open_ ? std::array<std::uint64_t, 4>{start_, first_line_, 0, 0}
+                               : std::array<std::uint64_t, 4>{};
     }
 
     void load(const Cursor& cursor) override {
-        open_ = cursor.state == 1;
-        start_ = cursor.scratch[0];
-        first_line_ = cursor.scratch[1];
+        const auto reject = [](const char* why) {
+            throw FormatError(std::string("scan: the cursor is not a lines-test state: ") + why);
+        };
+        if (cursor.state > 1) {
+            reject("the state is neither 0 nor 1");
+        }
+        if (cursor.state == 0) {
+            if (cursor.scratch != std::array<std::uint64_t, 4>{}) {
+                reject("a closed frame has scratch values");
+            }
+            open_ = false;
+            start_ = 0;
+            first_line_ = 0;
+            return;
+        }
+        if ((cursor.flags & Cursor::kFinished) != 0) {
+            reject("a finished scan has no open frame");
+        }
+        if (cursor.scratch[2] != 0 || cursor.scratch[3] != 0) {
+            reject("unused scratch values are not zero");
+        }
+        const std::uint64_t start = cursor.scratch[0];
+        const std::uint64_t first_line = cursor.scratch[1];
+        if (first_line < 1 || first_line > cursor.line) {
+            reject("the open frame starts on a line that is not consumed");
+        }
+        if (start > cursor.offset) {
+            reject("the open frame starts after the offset");
+        }
+        open_ = true;
+        start_ = start;
+        first_line_ = first_line;
     }
 
 private:
-    std::uint64_t max_frame_bytes_;
     bool open_{false};
     std::uint64_t start_{0};
     std::uint64_t first_line_{0};
 };
 
 }  // namespace
+#endif  // FASTATOMS_SCAN_TEST_FORMAT
 
-std::uint32_t format_id(std::string_view format) {
-    return format == "lines-test" ? kLinesTestId : 0;
+std::uint32_t format_id([[maybe_unused]] std::string_view format) {
+#ifdef FASTATOMS_SCAN_TEST_FORMAT
+    if (format == "lines-test") {
+        return kLinesTestId;
+    }
+#endif
+    return 0;
 }
 
-std::unique_ptr<Machine> make_machine(std::string_view format, const ScanOptions& options) {
+std::unique_ptr<Machine> make_machine([[maybe_unused]] std::string_view format) {
+#ifdef FASTATOMS_SCAN_TEST_FORMAT
     if (format == "lines-test") {
-        return std::make_unique<LinesTest>(options);
+        return std::make_unique<LinesTest>();
     }
+#endif
     return nullptr;
 }
 
@@ -187,29 +218,43 @@ std::unique_ptr<Machine> make_machine(std::string_view format, const ScanOptions
 // Scanner
 // ---------------------------------------------------------------------------
 
-Scanner::Scanner(std::string_view format, ScanOptions options, const Cursor* resume)
-    : machine_(detail::make_machine(format, options)) {
+Scanner::Scanner(std::string_view format, const Cursor* resume)
+    : machine_(detail::make_machine(format)) {
     if (!machine_) {
         throw FormatError("scan: unknown format '" + std::string(format) + "'");
     }
     const std::uint32_t id = detail::format_id(format);
+    cursor_.format = id;
     if (resume == nullptr) {
-        cursor_.format = id;
         return;
     }
-    if (resume->version != Cursor::kVersion) {
-        throw FormatError("scan: cursor version " + std::to_string(resume->version) +
+    // The cursor is untrusted: every field is checked before it is used.
+    const Cursor& c = *resume;
+    if (c.version != Cursor::kVersion) {
+        throw FormatError("scan: cursor version " + std::to_string(c.version) +
                           " is not supported");
     }
-    if (resume->format != id) {
+    if (c.format != id) {
         throw FormatError("scan: the cursor is for another format than '" + std::string(format) +
                           "'");
     }
-    if ((resume->flags & ~Cursor::kFinished) != 0) {
+    if ((c.flags & ~Cursor::kKnownFlags) != 0) {
         throw FormatError("scan: the cursor has unknown flags");
     }
-    cursor_ = *resume;
-    machine_->load(cursor_);
+    if ((c.flags & Cursor::kFinished) != 0 && (c.flags & Cursor::kFailed) != 0) {
+        throw FormatError("scan: the cursor is both finished and failed");
+    }
+    if ((c.flags & Cursor::kDroppedTail) != 0 && (c.flags & Cursor::kFinished) == 0) {
+        throw FormatError("scan: the cursor has a dropped tail but no final push");
+    }
+    if (c.frames > detail::Sink::kMaxFrames) {
+        throw FormatError("scan: the cursor counts more frames than 32-bit frame numbers allow");
+    }
+    if (c.line == 0) {
+        throw FormatError("scan: the cursor's line is 0; lines are numbered from 1");
+    }
+    cursor_ = c;
+    machine_->load(cursor_);  // validates the machine's state and scratch
 }
 
 Scanner::~Scanner() = default;
@@ -217,18 +262,48 @@ Scanner::Scanner(Scanner&&) noexcept = default;
 Scanner& Scanner::operator=(Scanner&&) noexcept = default;
 
 bool Scanner::push(std::string_view bytes, bool final, std::vector<FrameRef>& out, ScanError& err) {
-    const auto stop = [this, &err]() {
-        failed_ = true;
-        err = error_;
-        return false;
-    };
-    if (failed_) {
+    if (has_error_) {
         err = error_;
         return false;
     }
+    // A scanner resumed from a failed cursor has no error of its own: it re-runs
+    // the bytes, and must hit the failing push again to stop with that error.
+    const bool resumed_failed = failed();
+    const Cursor start = cursor_;
+    const std::size_t mark = out.size();
+    cursor_.flags &= ~Cursor::kFailed;
+
+    ScanError e;
+    bool ok = advance(bytes, final, out, e);
+    if (ok && resumed_failed) {
+        out.resize(mark);
+        const std::uint32_t frame =
+            start.frames < detail::Sink::kMaxFrames ? static_cast<std::uint32_t>(start.frames + 1)
+                                                    : 0u;
+        e = ScanError{frame,
+                      "scan: the cursor was saved after an error, and these bytes do not repeat "
+                      "it; resume from the last cursor saved before the error"};
+        ok = false;
+    }
+    if (ok) {
+        return true;
+    }
+    // Roll back: the cursor, and the machine's state with it, go to where this
+    // push started. Refs the push emitted before the error stay in `out`.
+    cursor_ = start;
+    cursor_.flags |= Cursor::kFailed;
+    machine_->load(cursor_);
+    has_error_ = true;
+    error_ = e;
+    err = e;
+    return false;
+}
+
+bool Scanner::advance(std::string_view bytes, bool final, std::vector<FrameRef>& out,
+                      ScanError& err) {
     if ((cursor_.flags & Cursor::kFinished) != 0) {
-        error_ = ScanError{0, "push after the final push"};
-        return stop();
+        err = ScanError{0, "scan: push after the final push"};
+        return false;
     }
 
     // A leading UTF-8 BOM is skipped, and its bytes still count. A BOM that
@@ -250,19 +325,27 @@ bool Scanner::push(std::string_view bytes, bool final, std::vector<FrameRef>& ou
 
     const std::uint64_t base = cursor_.offset;
     const util::LineIndex lines(bytes, util::LineRule::scan, final);
-    detail::Sink sink(out, cursor_.frames, error_);
+    detail::Sink sink(out, cursor_.frames, err);
     for (std::size_t i = 0; i < lines.size(); ++i) {
         const detail::Line line{lines[i], base + lines.begin(i), base + lines.next(i),
                                 cursor_.line + i};
         if (!machine_->line(line, sink)) {
-            return stop();
+            return false;
         }
     }
     cursor_.line += lines.size();
     cursor_.offset = base + lines.consumed();
     if (final) {
-        if (!machine_->finish(sink)) {
-            return stop();
+        bool dropped_tail = false;
+        if (!machine_->finish(sink, dropped_tail)) {
+            return false;
+        }
+        if (cursor_.frames == 0) {
+            err = ScanError{0, "scan: no complete frame in the input"};
+            return false;
+        }
+        if (dropped_tail) {
+            cursor_.flags |= Cursor::kDroppedTail;
         }
         cursor_.flags |= Cursor::kFinished;
     }
@@ -270,27 +353,40 @@ bool Scanner::push(std::string_view bytes, bool final, std::vector<FrameRef>& ou
     return true;
 }
 
+ScanEnd Scanner::end() const {
+    if ((cursor_.flags & Cursor::kFinished) == 0) {
+        throw FormatError("scan: end() before the final push");
+    }
+    return ScanEnd{(cursor_.flags & Cursor::kDroppedTail) != 0, cursor_.frames};
+}
+
 // ---------------------------------------------------------------------------
 // Stream
 // ---------------------------------------------------------------------------
 
-Stream::Stream(std::string_view format, ScanOptions options, const Cursor* resume)
-    : scanner_(format, options, resume) {}
+Stream::Stream(std::string_view format, const Cursor* resume) : scanner_(format, resume) {}
 
 bool Stream::push(std::string_view bytes, bool final, std::vector<FrameRef>& out, ScanError& err) {
-    std::string joined;
-    std::string_view input = bytes;
-    if (!pending_.empty()) {
-        joined.reserve(pending_.size() + bytes.size());
-        joined.append(pending_).append(bytes);
-        input = joined;
+    // Bytes without a line end cannot complete a line, so they are only held.
+    // Otherwise every small push would rescan the whole pending line, and a long
+    // line in small pushes would cost quadratic work.
+    const Cursor& c = scanner_.cursor();
+    const bool can_hold = !final && !scanner_.failed() && (c.flags & Cursor::kFinished) == 0;
+    if (can_hold && !pending_has_eol_ && bytes.find_first_of("\r\n") == std::string_view::npos) {
+        pending_.append(bytes);
+        return true;
     }
-    const std::uint64_t before = scanner_.cursor().offset;
-    const bool ok = scanner_.push(input, final, out, err);
-    if (ok) {
-        pending_.assign(input.substr(static_cast<std::size_t>(scanner_.cursor().offset - before)));
+
+    const std::size_t held = pending_.size();
+    pending_.append(bytes);
+    const std::uint64_t before = c.offset;
+    if (!scanner_.push(pending_, final, out, err)) {
+        pending_.resize(held);
+        return false;
     }
-    return ok;
+    pending_.erase(0, static_cast<std::size_t>(scanner_.cursor().offset - before));
+    pending_has_eol_ = pending_.find_first_of("\r\n") != std::string::npos;
+    return true;
 }
 
 }  // namespace fastatoms::io::scan

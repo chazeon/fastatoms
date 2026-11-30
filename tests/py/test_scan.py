@@ -1,6 +1,7 @@
-"""The frame scanner: split invariance, resume from a cursor, and framing errors.
+"""The frame scanner: split invariance, resume from a cursor, end(), names and framing errors.
 
-The format is the test machine "lines-test" (a frame ends at a line ``---``).
+The format is the test machine "lines-test" (a frame ends at a line ``---``), which
+exists only in test builds (the FASTATOMS_SCAN_TEST_FORMAT CMake option).
 """
 
 from __future__ import annotations
@@ -14,7 +15,7 @@ import numpy as np
 import pytest
 
 import fastatoms
-from fastatoms import FormatError, FrameError, scan
+from fastatoms import FrameError, scan
 
 
 def _cursor_offset(cursor: bytes) -> int:
@@ -23,12 +24,28 @@ def _cursor_offset(cursor: bytes) -> int:
     return int(offset)
 
 
+def _cursor(
+    *,
+    version: int = 1,
+    format: int = 1,
+    state: int = 0,
+    flags: int = 0,
+    frames: int = 0,
+    offset: int = 0,
+    line: int = 1,
+    scratch: tuple[int, int, int, int] = (0, 0, 0, 0),
+) -> bytes:
+    """A cursor of 72 bytes with the given fields, in the io::scan::Cursor layout."""
+    head = struct.pack("<IIIIQQQ", version, format, state, flags, frames, offset, line)
+    return head + struct.pack("<4Q", *scratch)
+
+
 def _run(chunks: list[bytes]) -> np.ndarray:
     scanner = scan.Scanner("lines-test")
     parts = []
     for i, chunk in enumerate(chunks):
         parts.append(scanner.push(chunk, i == len(chunks) - 1))
-    return np.concatenate(parts) if parts else np.empty((0, 6))
+    return np.concatenate(parts) if parts else np.empty((0, 7))
 
 
 def _random_input(rng: random.Random) -> bytes:
@@ -95,10 +112,11 @@ def test_resume_from_serialised_cursor_after_any_prefix() -> None:
 def test_rows_are_offsets_from_the_start_of_the_input_with_bom() -> None:
     data = b"\xef\xbb\xbfa\r\n---\nb\n---\n"
     rows = _run([data])
-    assert rows.shape == (2, 6)
+    assert rows.shape == (2, 7)
     assert rows[0].tolist()[:3] == [1.0, 3.0, 10.0]  # the BOM counts; CRLF ends the first line
     assert rows[1].tolist()[:3] == [2.0, 10.0, 16.0]
     assert np.isnan(rows[0, 3]) and rows[0, 4] == -1 and rows[0, 5] == -1
+    assert rows[:, 6].tolist() == [1.0, 3.0]  # first lines
 
 
 def test_error_names_its_frame_and_is_a_value_error() -> None:
@@ -110,19 +128,81 @@ def test_error_names_its_frame_and_is_a_value_error() -> None:
     assert "bad line" in str(info.value)
 
 
-def test_unfinished_frame_at_final_is_an_error_in_frame_one() -> None:
+def test_a_frame_open_at_final_is_dropped_and_end_reports_it() -> None:
+    scanner = scan.Scanner("lines-test")
+    rows = scanner.push(b"a\n---\nb\nc\n", True)
+    assert rows.shape == (1, 7)
+    assert scanner.end() == {"dropped_tail": True, "frames": 1}
+
+    clean = scan.Scanner("lines-test")
+    clean.push(b"a\n---\n", True)
+    assert clean.end() == {"dropped_tail": False, "frames": 1}
+
+
+def test_an_input_with_no_complete_frame_is_an_error_naming_no_frame() -> None:
     with pytest.raises(FrameError) as info:
         scan.Scanner("lines-test").push(b"a\nb\n", True)
+    assert cast(Any, info.value).frame is None
+    assert "no complete frame" in str(info.value)
+
+
+def test_end_before_the_final_push_is_a_frame_error() -> None:
+    scanner = scan.Scanner("lines-test")
+    with pytest.raises(FrameError):
+        scanner.end()
+    scanner.push(b"a\n---\n", False)
+    with pytest.raises(FrameError):
+        scanner.end()
+
+
+def test_unknown_format_and_bad_cursors_are_frame_errors_naming_no_frame() -> None:
+    with pytest.raises(FrameError) as unknown:
+        scan.Scanner("no-such-format")
+    assert cast(Any, unknown.value).frame is None
+    with pytest.raises(FrameError) as newer:
+        scan.Scanner("lines-test", b"\x02" + bytes(71))  # version 2
+    assert cast(Any, newer.value).frame is None
+    with pytest.raises(FrameError) as short:
+        scan.Scanner("lines-test", b"short")
+    assert cast(Any, short.value).frame is None
+
+
+def test_a_forged_cursor_is_a_frame_error() -> None:
+    # An open frame that starts at byte 10, past offset 0.
+    with pytest.raises(FrameError):
+        scan.Scanner("lines-test", _cursor(state=1, scratch=(10, 1, 0, 0)))
+    # A frame count of 2^32 would wrap the frame numbers.
+    with pytest.raises(FrameError):
+        scan.Scanner("lines-test", _cursor(frames=2**32))
+    # Lines are numbered from 1.
+    with pytest.raises(FrameError):
+        scan.Scanner("lines-test", _cursor(line=0))
+    assert scan.Scanner("lines-test", _cursor(line=1)).cursor == _cursor(line=1)
+
+
+def test_the_last_frame_number_cannot_wrap() -> None:
+    scanner = scan.Scanner("lines-test", _cursor(frames=2**32 - 1))
+    with pytest.raises(FrameError) as info:
+        scanner.push(b"a\n---\n", True)
+    assert cast(Any, info.value).frame is None
+    assert "32-bit" in str(info.value)
+
+
+def test_name_is_prepended_to_error_messages() -> None:
+    with pytest.raises(FrameError) as info:
+        scan.Scanner("no-such-format", name="traj.lammpstrj")
+    assert str(info.value).startswith("traj.lammpstrj: ")
+    scanner = scan.Scanner("lines-test", name="traj.xyz")
+    with pytest.raises(FrameError) as info:
+        scanner.push(b"!bad\n---\n", True)
+    assert str(info.value) == "traj.xyz: line 1: bad line"
     assert cast(Any, info.value).frame == 1
 
 
-def test_unknown_format_and_bad_cursor_are_format_errors() -> None:
-    with pytest.raises(FormatError):
-        scan.Scanner("no-such-format")
-    with pytest.raises(FormatError):
-        scan.Scanner("lines-test", b"\x02" + bytes(71))  # version 2
-    with pytest.raises(FormatError):
-        scan.Scanner("lines-test", b"short")
+def test_input_must_be_bytes() -> None:
+    scanner = scan.Scanner("lines-test")
+    with pytest.raises(ValueError, match="itemsize"):
+        scanner.push(np.array([97.0, 10.0]), True)
 
 
 def test_top_level_exports_match_the_submodule() -> None:
