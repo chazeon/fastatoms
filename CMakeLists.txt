@@ -144,6 +144,13 @@ if(FASTATOMS_BUILD_PYTHON)
     add_subdirectory(bindings/python)
 endif()
 
+# Scanner throughput bench (bench/scan_throughput.cpp, driven by bench/scan_throughput.py). Off by default.
+option(FASTATOMS_BUILD_BENCH "Build the frame scanner throughput bench" OFF)
+if(FASTATOMS_BUILD_BENCH)
+    add_executable(scan_throughput bench/scan_throughput.cpp)
+    target_link_libraries(scan_throughput PRIVATE fastatoms)
+endif()
+
 if(FASTATOMS_BUILD_WASM)
     if(NOT EMSCRIPTEN)
         message(FATAL_ERROR "FASTATOMS_BUILD_WASM needs the Emscripten toolchain (emcmake cmake ...)")
