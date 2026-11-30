@@ -195,6 +195,32 @@ FA_TEST(scan_one_push_gives_frame_spans_lines_and_first_lines) {
     }
 }
 
+// The input is indexed in windows (scan.cpp kWindowBytes, 64 KiB): a push larger than a window, and a
+// line longer than one, must give the refs of the same input fed in small pushes.
+FA_TEST(scan_one_push_larger_than_a_window_equals_small_pushes) {
+    std::string input;
+    for (int frame = 0; frame < 40; ++frame) {
+        for (int k = 0; k < 49; ++k) {
+            input += "row " + std::to_string(frame) + " " + std::to_string(k) + " " +
+                     std::string(static_cast<std::size_t>(k % 80), 'v') + "\n";
+        }
+        if (frame == 20) {
+            input += std::string(200000, 'L') + "\n";  // one line longer than a window
+        }
+        input += "---\n";
+    }
+    FA_CHECK(input.size() > 3 * 65536);
+    const Outcome whole = run_whole(input);
+    FA_CHECK(whole.ok);
+    FA_CHECK(whole.refs.size() == 40);
+    std::vector<std::size_t> cuts;
+    for (std::size_t at = 1000; at < input.size(); at += 1000) {
+        cuts.push_back(at);
+    }
+    const Outcome split = run_split(input, cuts);
+    FA_CHECK(split == whole);
+}
+
 FA_TEST(scan_split_invariance_for_every_split_into_up_to_four_chunks) {
     Rng rng{0x9E3779B97F4A7C15ull};
     for (int trial = 0; trial < 150; ++trial) {

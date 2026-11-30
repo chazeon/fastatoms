@@ -23,6 +23,7 @@ import os
 import random
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -71,10 +72,12 @@ class _Oracle:
         line = self.proc.stdout.readline()
         if not line:
             raise RuntimeError("the fastatoms oracle exited: " + str(self.proc.poll()))
-        return json.loads(line)
+        reply: dict[str, Any] = json.loads(line)
+        return reply
 
     def close(self) -> None:
         if self.proc.poll() is None:
+            assert self.proc.stdin is not None
             self.proc.stdin.close()
             self.proc.wait(timeout=TIMEOUT_SECONDS)
 
@@ -92,13 +95,16 @@ def oracle_scan(data: bytes, name: str, splits: list[int] | None = None) -> dict
     return _oracle().ask(request)
 
 
-def _comparable(gemmy_comparable: Any, reply: dict[str, Any]) -> tuple:
+def _comparable(
+    gemmy_comparable: Callable[[dict[str, Any]], tuple[Any, ...]], reply: dict[str, Any]
+) -> tuple[Any, ...]:
     if "crash" in reply:
         return ("crash", reply["crash"])
-    return gemmy_comparable(reply)
+    comparable: tuple[Any, ...] = gemmy_comparable(reply)
+    return comparable
 
 
-def _report(data: bytes, splits: list[int], compared: dict[str, tuple]) -> str:
+def _report(data: bytes, splits: list[int], compared: dict[str, tuple[Any, ...]]) -> str:
     request = {"bytes": base64.b64encode(data).decode("ascii"), "name": "case", "splits": splits}
     lines = ["three-way disagreement (typescript, python, fastatoms); comparable() of each reply:"]
     for who, value in compared.items():
@@ -132,13 +138,16 @@ def test_three_way_agreement(layout: str) -> None:
     if reason is not None:
         pytest.skip(reason)
 
-    @scan_strategies.budget
+    # gemmy's helpers are untyped (see the mypy overrides in pyproject.toml): their types are fixed here.
+    budget: Callable[[Callable[..., None]], Callable[..., None]] = scan_strategies.budget
+
+    @budget
     @given(
         case=scan_strategies.mutated_case(layout),
         seed=st.integers(0, 2**31 - 1),
         extra=st.integers(0, 4),
     )
-    def agree_three_ways(case, seed: int, extra: int) -> None:
+    def agree_three_ways(case: Any, seed: int, extra: int) -> None:
         note(scan_strategies.SEED_NOTE)
         data = case.scanner_bytes()
         splits = scan_strategies.random_split_points(data, random.Random(seed), extra)

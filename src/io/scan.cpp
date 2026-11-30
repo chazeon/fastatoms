@@ -17,6 +17,12 @@
 
 namespace fastatoms::io::scan {
 
+namespace {
+/// The most input bytes one line index covers (see Scanner::advance). A line index costs 24 bytes
+/// a line, so a window keeps the index to a bounded size however large the push is.
+constexpr std::size_t kWindowBytes = std::size_t{1} << 16;
+}  // namespace
+
 #ifdef FASTATOMS_SCAN_TEST_FORMAT
 namespace {
 std::uint64_t scanned_bytes_count = 0;
@@ -387,55 +393,77 @@ bool Scanner::advance(std::string_view bytes, bool final, std::vector<FrameRef>&
         }
     }
 
-    const std::uint64_t base = cursor_.offset;
-    const util::LineIndex lines(bytes, util::LineRule::scan, final);
-    detail::Sink sink(out, cursor_.frames, err, lines, base, cursor_.line, final);
-    const std::size_t count = lines.size();
-    // Only the final push can end on an unterminated line (T1); it is fed to tail().
-    const std::size_t terminated = lines.unterminated_last() ? count - 1 : count;
-
+    // The push is indexed in windows of at most kWindowBytes, so the line index holds one window's
+    // lines, not the push's. A window that is not the last is not final: its unterminated tail (and
+    // a CR at its end) is left to the next window, exactly as a split push leaves it. A window that
+    // decides no line (one line is longer than the window, or the first line is held) is retried
+    // with a doubled window. The lines a machine sees are those of one push, and a window that is
+    // not last reports final = false to its machine, as a split push does.
     try {
-        // Lines are decided in order. A held line stops the push: it and the lines
-        // after it are fed again, from the cursor's offset, in the next push.
-        std::size_t done = 0;
-        for (; done < terminated; ++done) {
-            sink.seek(done);
-            const detail::Step step = machine_->line(sink.line(done), sink);
-            if (step == detail::Step::failed) {
-                return false;
-            }
-            if (step == detail::Step::held) {
-                if (final) {
-                    sink.fail("scan: internal: a machine held a line of the final push");
+        std::size_t pos = 0;
+        std::size_t window = kWindowBytes;
+        bool cut = false;
+        for (;;) {
+            const std::string_view rest = bytes.substr(pos);
+            const bool last = rest.size() <= window;
+            const std::string_view part = last ? rest : rest.substr(0, window);
+            const bool part_final = final && last;
+            const std::uint64_t base = cursor_.offset;
+            const util::LineIndex lines(part, util::LineRule::scan, part_final);
+            detail::Sink sink(out, cursor_.frames, err, lines, base, cursor_.line, part_final);
+            const std::size_t count = lines.size();
+            // Only the final window can end on an unterminated line (T1); it is fed to tail().
+            const std::size_t terminated = lines.unterminated_last() ? count - 1 : count;
+
+            // Lines are decided in order. A held line stops the window: it and the lines after it
+            // are fed again, in the next window or the next push.
+            std::size_t done = 0;
+            for (; done < terminated; ++done) {
+                sink.seek(done);
+                const detail::Step step = machine_->line(sink.line(done), sink);
+                if (step == detail::Step::failed) {
                     return false;
+                }
+                if (step == detail::Step::held) {
+                    if (part_final) {
+                        sink.fail("scan: internal: a machine held a line of the final push");
+                        return false;
+                    }
+                    break;
+                }
+            }
+            if (done == terminated && lines.unterminated_last()) {
+                sink.seek(done);
+                if (machine_->tail(sink.line(done), sink, cut) == detail::Step::failed) {
+                    return false;
+                }
+                ++done;
+            }
+
+            cursor_.line += done;
+            cursor_.offset = done < count ? base + lines.begin(done) : base + lines.consumed();
+            if (last) {
+                if (final) {
+                    bool dropped_tail = false;
+                    if (machine_->finish(sink, dropped_tail) == detail::Step::failed) {
+                        return false;
+                    }
+                    if (cursor_.frames == 0) {
+                        err = ScanError{0, "no complete frame"};
+                        return false;
+                    }
+                    if (dropped_tail || cut) {
+                        cursor_.flags |= Cursor::kDroppedTail;
+                    }
+                    cursor_.flags |= Cursor::kFinished;
                 }
                 break;
             }
-        }
-        bool cut = false;
-        if (done == terminated && lines.unterminated_last()) {
-            sink.seek(done);
-            if (machine_->tail(sink.line(done), sink, cut) == detail::Step::failed) {
-                return false;
+            if (cursor_.offset == base) {
+                window *= 2;  // nothing decided in this window: a longer one is needed
+            } else {
+                pos += static_cast<std::size_t>(cursor_.offset - base);
             }
-            ++done;
-        }
-
-        cursor_.line += done;
-        cursor_.offset = done < count ? base + lines.begin(done) : base + lines.consumed();
-        if (final) {
-            bool dropped_tail = false;
-            if (machine_->finish(sink, dropped_tail) == detail::Step::failed) {
-                return false;
-            }
-            if (cursor_.frames == 0) {
-                err = ScanError{0, "no complete frame"};
-                return false;
-            }
-            if (dropped_tail || cut) {
-                cursor_.flags |= Cursor::kDroppedTail;
-            }
-            cursor_.flags |= Cursor::kFinished;
         }
         machine_->save(cursor_);
         return true;
@@ -474,9 +502,18 @@ bool Stream::push(std::string_view bytes, bool final, std::vector<FrameRef>& out
         return true;
     }
 
+    const std::uint64_t before = c.offset;
+    if (pending_.empty()) {
+        // Nothing is held, so the input is read in place (no copy of it): only the unconsumed
+        // tail is kept.
+        if (!scanner_.push(bytes, final, out, err)) {
+            return false;
+        }
+        pending_.assign(bytes.substr(static_cast<std::size_t>(scanner_.cursor().offset - before)));
+        return true;
+    }
     const std::size_t held = pending_.size();
     pending_.append(bytes);
-    const std::uint64_t before = c.offset;
     if (!scanner_.push(pending_, final, out, err)) {
         pending_.resize(held);
         return false;

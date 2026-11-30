@@ -264,14 +264,21 @@ def test_format_aliases_name_the_same_layouts() -> None:
     assert scan.Scanner("vasp-xdatcar").cursor[4:8] == scan.Scanner("xdatcar").cursor[4:8]
 
 
+# A small LAMMPS dump frame (4 atoms box, 1 atom) for the frame_text tests.
+_DUMP_FRAME = (
+    b"ITEM: TIMESTEP\n4\nITEM: NUMBER OF ATOMS\n1\n"
+    b"ITEM: BOX BOUNDS pp pp pp\n0 4\n0 4\n0 4\nITEM: ATOMS id x y z\n1 0 0 0\n"
+)
+
+
 def test_frame_text_is_the_canonical_text_of_a_dump_frame() -> None:
-    text = b"ITEM: TIMESTEP\n4\nITEM: NUMBER OF ATOMS\n1\nITEM: BOX BOUNDS pp pp pp\n0 4\n0 4\n0 4\nITEM: ATOMS id x y z\n1 0 0 0\n"
+    text = _DUMP_FRAME
     (row,) = scan.Scanner("lammps-dump").push(text, True)
     assert scan.frame_text(text, row, "lammps-dump") == text.decode()
 
 
 def test_frame_text_refuses_a_ref_of_another_layout() -> None:
-    text = b"ITEM: TIMESTEP\n4\nITEM: NUMBER OF ATOMS\n1\nITEM: BOX BOUNDS pp pp pp\n0 4\n0 4\n0 4\nITEM: ATOMS id x y z\n1 0 0 0\n"
+    text = _DUMP_FRAME
     (row,) = scan.Scanner("lammps-dump").push(text, True)
     with pytest.raises(FrameError):
         scan.frame_text(text, row, "extxyz")
@@ -280,7 +287,7 @@ def test_frame_text_refuses_a_ref_of_another_layout() -> None:
 @pytest.mark.parametrize("index", [0, 1, 2, 6])
 @pytest.mark.parametrize("bad", [float("nan"), float("inf"), -1.0, -0.5, 0.5, 2.0**64])
 def test_frame_text_refuses_a_ref_value_that_is_not_an_integer_below_2_53(index: int, bad: float) -> None:
-    text = b"ITEM: TIMESTEP\n4\nITEM: NUMBER OF ATOMS\n1\nITEM: BOX BOUNDS pp pp pp\n0 4\n0 4\n0 4\nITEM: ATOMS id x y z\n1 0 0 0\n"
+    text = _DUMP_FRAME
     (row,) = scan.Scanner("lammps-dump").push(text, True)
     bad_row = row.copy()
     bad_row[index] = bad
@@ -289,7 +296,7 @@ def test_frame_text_refuses_a_ref_value_that_is_not_an_integer_below_2_53(index:
 
 
 def test_frame_text_refuses_a_header_value_below_minus_one() -> None:
-    text = b"ITEM: TIMESTEP\n4\nITEM: NUMBER OF ATOMS\n1\nITEM: BOX BOUNDS pp pp pp\n0 4\n0 4\n0 4\nITEM: ATOMS id x y z\n1 0 0 0\n"
+    text = _DUMP_FRAME
     (row,) = scan.Scanner("lammps-dump").push(text, True)
     bad_row = row.copy()
     bad_row[4] = -2.0  # -1 is the "no header" value; any other negative is refused
@@ -298,6 +305,9 @@ def test_frame_text_refuses_a_header_value_below_minus_one() -> None:
 
 
 def test_timestep_past_2_64_is_the_double_nearest_it() -> None:
-    text = b"ITEM: TIMESTEP\n18446744073709551616\nITEM: NUMBER OF ATOMS\n1\nITEM: BOX BOUNDS pp pp pp\n0 4\n0 4\n0 4\nITEM: ATOMS id x y z\n1 0 0 0\n"
+    text = (
+        b"ITEM: TIMESTEP\n18446744073709551616\nITEM: NUMBER OF ATOMS\n1\n"
+        b"ITEM: BOX BOUNDS pp pp pp\n0 4\n0 4\n0 4\nITEM: ATOMS id x y z\n1 0 0 0\n"
+    )
     (row,) = scan.Scanner("lammps-dump").push(text, True)
     assert row[3] == 2.0**64

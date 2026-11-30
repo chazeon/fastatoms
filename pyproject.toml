@@ -35,6 +35,7 @@ dev = [
     "ruff>=0.6",
     "mypy>=1.10",
     "pybind11-stubgen>=2.5",
+    "hypothesis>=6",
 ]
 
 [tool.uv]
@@ -74,4 +75,9 @@ mypy_path = ["bindings/python", "tests/py"]
 # vesin ships no type information; ase and spglib do (py.typed).
 [[tool.mypy.overrides]]
 module = ["vesin", "vesin.*"]
+ignore_missing_imports = true
+
+# gemmy's test helpers (GEMMY_ROOT/tests, see tests/py/test_scan_three_way.py): not installed in CI.
+[[tool.mypy.overrides]]
+module = ["scan_cli", "scan_compare", "scan_strategies"]
 ignore_missing_imports = true
