@@ -106,7 +106,7 @@ jobs:
       - name: ctest (default fuzz seeds)
         run: ctest --test-dir build/cpp --output-on-failure -j "$(nproc)"
 
-      - uses: astral-sh/setup-uv@v10
+      - uses: astral-sh/setup-uv@v10.4.0  # no moving v10 tag upstream; pin the release
         with:
           python-version: ${{ env.PYTHON_VERSION }}
           enable-cache: true
@@ -200,7 +200,7 @@ jobs:
       - name: ctest (default fuzz seeds)
         run: ctest --test-dir build/cpp --output-on-failure -j "$(sysctl -n hw.ncpu)"
 
-      - uses: astral-sh/setup-uv@v10
+      - uses: astral-sh/setup-uv@v10.4.0  # no moving v10 tag upstream; pin the release
         with:
           python-version: ${{ env.PYTHON_VERSION }}
           enable-cache: true
