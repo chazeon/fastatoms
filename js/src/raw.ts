@@ -55,6 +55,8 @@ export interface RawModule {
   takeError(): string;
   /** The frame the last scanner error names, 0 for none. Clears it; call after takeError(). */
   takeErrorFrame(): number;
+  /** The 1-based line the last scanner error was decided on, 0 for none. Clears it; call after takeErrorFrame(). */
+  takeErrorLine(): number;
   /** The wasm heap, for the frame scanner's input buffer (see scan.ts). */
   HEAPU8: Uint8Array;
   /** The frame scanner (io::scan). `cursor` is the bytes of a saved cursor, or null. */

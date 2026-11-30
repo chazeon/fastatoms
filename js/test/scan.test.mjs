@@ -283,6 +283,43 @@ test("a name is prepended to the messages of the scanner's errors", () => {
   );
 });
 
+test("a FrameError names the 1-based line that decided it, and null where no line does", () => {
+  // Line 4 is the bad one; it breaks frame 2, as the Python binding reports it.
+  const scanner = new Scanner("lines-test");
+  assert.throws(
+    () => scanner.push(bytes("a\n---\nb\n!bad\n"), true),
+    (error) => error instanceof FrameError && error.frame === 2 && error.line === 4,
+  );
+
+  // Lines are counted across pushes: the bad line is the 4th of the file, not of its piece.
+  const split = new Scanner("lines-test");
+  split.push(bytes("a\n---\nb\n"), false);
+  assert.throws(
+    () => split.push(bytes("!bad\n"), true),
+    (error) => error instanceof FrameError && error.line === 4,
+  );
+
+  // A '---' with no lines before it is decided on line 1.
+  assert.throws(
+    () => new Scanner("lines-test").push(bytes("---\n"), false),
+    (error) => error instanceof FrameError && error.line === 1,
+  );
+
+  // No complete frame at the final push, an unknown format, and a bad cursor decide no line.
+  assert.throws(
+    () => new Scanner("lines-test").push(bytes("a\nb\n"), true),
+    (error) => error instanceof FrameError && error.line === null,
+  );
+  assert.throws(
+    () => new Scanner("no-such-format"),
+    (error) => error instanceof FrameError && error.line === null && error.frame === null,
+  );
+  assert.throws(
+    () => new Scanner("lines-test", {}, new Uint8Array(5)),
+    (error) => error instanceof FrameError && error.line === null,
+  );
+});
+
 test("dispose() frees the scanner: a later call is a FrameError, and a second dispose is harmless", () => {
   const scanner = new Scanner("lines-test");
   scanner.push(bytes("a\n---\n"), false);

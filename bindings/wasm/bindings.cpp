@@ -70,15 +70,18 @@ namespace {
 
 std::string g_last_error;
 std::uint32_t g_last_error_frame = 0;  ///< the frame a scanner error names, 0 for none
+std::uint64_t g_last_error_line = 0;   ///< the 1-based line a scanner error was decided on, 0 for none
 
 void record_error(const char* what) {
     g_last_error = (what != nullptr && *what != '\0') ? what : "unknown error";
     g_last_error_frame = 0;
+    g_last_error_line = 0;
 }
 
-void record_scan_error(const std::string& text, std::uint32_t frame) {
+void record_scan_error(const std::string& text, std::uint32_t frame, std::uint64_t line) {
     g_last_error = text.empty() ? "scan error" : text;
     g_last_error_frame = frame;
+    g_last_error_line = line;
 }
 
 /// Run `body`. On a C++ exception, record its message and return a default
@@ -120,6 +123,15 @@ std::uint32_t take_error_frame() {
     const std::uint32_t frame = g_last_error_frame;
     g_last_error_frame = 0;
     return frame;
+}
+
+/// The 1-based line the last scanner error was decided on, 0 when none or when
+/// no line decides it. Clears it. Call it after take_error(), like take_error_frame().
+/// A double, not uint64_t: embind hands a 64-bit integer to JS as a BigInt.
+double take_error_line() {
+    const std::uint64_t line = g_last_error_line;
+    g_last_error_line = 0;
+    return static_cast<double>(line);
 }
 
 // ---------------------------------------------------------------------------
@@ -1143,7 +1155,7 @@ private:
         std::vector<fa::io::scan::FrameRef> refs;
         fa::io::scan::ScanError err;
         if (!stream_->push(bytes, final, refs, err)) {
-            record_scan_error(err.text, err.frame);
+            record_scan_error(err.text, err.frame, err.line);
             return float64_copy(nullptr, 0);
         }
         constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
@@ -1307,6 +1319,7 @@ EMSCRIPTEN_BINDINGS(fastatoms) {
     function("writeAll", &write_all_js);
     function("takeError", &take_error);
     function("takeErrorFrame", &take_error_frame);
+    function("takeErrorLine", &take_error_line);
     class_<JsScanner>("Scanner")
         .constructor<std::string, val>()
         .function("inputBuffer", &JsScanner::input_buffer)

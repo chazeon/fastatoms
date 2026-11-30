@@ -53,28 +53,37 @@ export interface ScanEnd {
 
 /**
  * A scanner error. `frame` is the frame it names, or null when it names none
- * (an unknown format, a bad cursor, a misused scanner). `message` is the
+ * (an unknown format, a bad cursor, a misused scanner). `line` is the 1-based
+ * file line the error was decided on, or null when no line decides it (no
+ * complete frame, the frame-number limit, a cursor problem). `message` is the
  * scanner's text, prefixed with the scanner's `name` when it has one.
  */
 export class FrameError extends Error {
   readonly frame: number | null;
+  readonly line: number | null;
 
-  constructor(message: string, frame: number | null) {
+  constructor(message: string, frame: number | null, line: number | null = null) {
     super(message);
     this.name = "FrameError";
     this.frame = frame;
+    this.line = line;
   }
 }
 
-/** Raises the message the last native call recorded, with its frame. */
+/** Raises the message the last native call recorded, with its frame and line. */
 function scanNative<T>(name: string, call: () => T, discard?: (value: T) => void): T {
   const result = call();
   const mod = requireModule();
   const message = mod.takeError();
   if (message !== "") {
     const frame = mod.takeErrorFrame();
+    const line = mod.takeErrorLine();
     discard?.(result);
-    throw new FrameError(name === "" ? message : `${name}: ${message}`, frame === 0 ? null : frame);
+    throw new FrameError(
+      name === "" ? message : `${name}: ${message}`,
+      frame === 0 ? null : frame,
+      line === 0 ? null : line,
+    );
   }
   return result;
 }
