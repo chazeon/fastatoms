@@ -508,4 +508,19 @@ FA_TEST(truncated_flag_replaces_a_comment_key_of_the_same_name) {
     }
 }
 
+// Decided 27: a blank (spaces and tabs) unterminated last line is no line. XDATCAR_variable cut at
+// these offsets ends in a blank tail inside the second frame's header: frame 1 is read, flagged.
+FA_TEST(decided27_blank_unterminated_tail_keeps_the_complete_frame) {
+    const std::string full = repo_data("vasp/XDATCAR_variable");
+    for (const std::size_t n : {std::size_t(476), std::size_t(477), std::size_t(478),
+                                std::size_t(540), std::size_t(541), std::size_t(542),
+                                std::size_t(604), std::size_t(605), std::size_t(606)}) {
+        const auto frames = read_all(full.substr(0, n), "xdatcar");
+        FA_CHECK(frames.size() == 1);
+        if (frames.size() == 1) {
+            FA_CHECK(frames[0].info().find("truncated") != nullptr);
+        }
+    }
+}
+
 FA_TEST_MAIN()

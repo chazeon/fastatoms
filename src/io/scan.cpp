@@ -393,6 +393,21 @@ bool Scanner::advance(std::string_view bytes, bool final, std::vector<FrameRef>&
         }
     }
 
+    // Decided 27: a blank (spaces and tabs only) unterminated last line of the final push is no line.
+    // The input ends at its last line end: every machine judges the lines before it as at a clean end,
+    // and the blank bytes change nothing. A split or resumed input gives the same result, because the
+    // blank bytes are held until this final push, which sees all of them.
+    if (final) {
+        std::size_t end = bytes.size();
+        while (end > 0 && (bytes[end - 1] == ' ' || bytes[end - 1] == '\t')) {
+            --end;
+        }
+        const bool at_line_start = end == 0 || bytes[end - 1] == '\n' || bytes[end - 1] == '\r';
+        if (end < bytes.size() && at_line_start) {
+            bytes = bytes.substr(0, end);
+        }
+    }
+
     // The push is indexed in windows of at most kWindowBytes, so the line index holds one window's
     // lines, not the push's. A window that is not the last is not final: its unterminated tail (and
     // a CR at its end) is left to the next window, exactly as a split push leaves it. A window that

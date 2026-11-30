@@ -1212,4 +1212,30 @@ FA_TEST(scan_error_in_a_later_window_equals_split_pushes) {
     FA_CHECK(same_run(run_pieces("extxyz", text, {131071, text.size() - 3}), whole));
 }
 
+// Decided 27: a blank unterminated tail after complete frames changes nothing, whatever the split,
+// and a tail that is not blank (or not at a line start) is still a line.
+FA_TEST(scan_a_blank_unterminated_tail_is_no_line_under_any_split) {
+    const std::string frame = "Fe\n1.0\n1 0 0\n0 1 0\n0 0 1\nFe\n1\nDirect configuration=     1\n0 0 0\n";
+    const std::string text = frame + "   \t ";
+    const Run whole = run_pieces("xdatcar", text, {});
+    FA_CHECK(whole.ok);
+    FA_CHECK(whole.refs.size() == 1);
+    FA_CHECK(!whole.end.dropped_tail);
+    for (std::size_t cut = 1; cut < text.size(); ++cut) {
+        FA_CHECK(same_run(run_pieces("xdatcar", text, {cut}), whole));
+    }
+    // The same tail after an open frame drops that frame: the frame is cut at the last line end.
+    const std::string open =
+        frame + "Fe\n1.0\n1 0 0\n0 1 0\n0 0 1\nFe\n2\nDirect configuration=     2\n0 0 0\n   ";
+    const Run cut_run = run_pieces("xdatcar", open, {});
+    FA_CHECK(cut_run.ok);
+    FA_CHECK(cut_run.refs.size() == 1);
+    FA_CHECK(cut_run.end.dropped_tail);
+    // A non-blank unterminated tail is still a line (it cuts the frame the same way).
+    const Run line_run = run_pieces("xdatcar", frame + "x", {});
+    FA_CHECK(line_run.ok);
+    FA_CHECK(line_run.refs.size() == 1);
+    FA_CHECK(line_run.end.dropped_tail);
+}
+
 FA_TEST_MAIN()
