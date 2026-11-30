@@ -53,6 +53,16 @@ export interface RawModule {
   writeAll(frames: RawAtoms[], format: string, optionsJSON: string): string;
   /** The message of the last failed native call, "" when none. Clears it. */
   takeError(): string;
+  /** The frame the last scanner error names, 0 for none. Clears it; call after takeError(). */
+  takeErrorFrame(): number;
+  /** The wasm heap, for the frame scanner's input buffer (see scan.ts). */
+  HEAPU8: Uint8Array;
+  /** The frame scanner (io::scan). `cursor` is the bytes of a saved cursor, or null. */
+  Scanner: new (
+    format: string,
+    maxFrameBytes: number,
+    cursor: Uint8Array | null,
+  ) => RawScanner;
   fromArrays(
     numbersOrSymbols: ArrayLike<number> | ArrayLike<string>,
     positions: ArrayLike<number>,
@@ -96,6 +106,23 @@ export interface RawModule {
   ) => RawAtoms;
   findPrimitive?: (atoms: RawAtoms, symprec: number, angleTolerance: number, useLabels: boolean) => RawAtoms;
   niggliReduce?: (atoms: RawAtoms, symprec: number) => RawAtoms;
+}
+
+/**
+ * The embind frame scanner. Refs come back as one Float64Array with six numbers
+ * per frame (see scan.ts). The handle is freed with delete().
+ */
+export interface RawScanner {
+  /** Heap address of an input buffer of at least n bytes. Growing it may grow the heap. */
+  inputBuffer(n: number): number;
+  /** Pushes the first n bytes of the input buffer. */
+  pushInput(n: number, final: boolean): Float64Array;
+  /** Pushes a Uint8Array, including one that is a view on the wasm heap. */
+  pushBytes(chunk: Uint8Array, final: boolean): Float64Array;
+  /** The cursor bytes. */
+  getCursor(): Uint8Array;
+  delete(): void;
+  isDeleted(): boolean;
 }
 
 /** Batched pairs as embind returns them: see neighbor-batch in index.ts. */

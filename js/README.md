@@ -122,6 +122,7 @@ Dataset fields: `number`, `international`, `hall`, `hallNumber`, `choice`,
 | `neighborListBatch({ kinds, pbc, pairs, positions, cells, skin? })` | Pairs of many frames for chosen kind pairs with their own cutoffs. Flat typed arrays in and out: `offsets` (F + 1), `i`, `j`, `S`, `d`, and `rebuilds`. `skin` (Å, default 0) reuses the search across frames. |
 | `hasNeighbors()` | Whether `neighborList` is compiled in. |
 | `Atoms.fromArrays({ symbols \| numbers, positions, cell?, pbc? })` | `cell` is 9 row-major numbers or three rows. `pbc` defaults to `false`, as in ASE. |
+| `new Scanner(format, { maxFrameBytes? }?, cursor?)` | Resumable frame scanner. `push(chunk, final)` returns the `FrameRef`s that chunk completes (`number`, `start`, `end`, `timestep`, `header`); offsets count from the start of the input, a BOM included. `cursor` is the state as 72 bytes: pass it to a new `Scanner` and push from `cursor`'s offset on. A framing error throws `FrameError`, whose `frame` names the frame (0 for none). `"lines-test"` is a test machine. |
 | `io.read`, `io.write` | ASE-style, see above. |
 | `symmetry.*` | spglib, see above. `symmetry.hasSymmetry()` tells whether it is built in. |
 

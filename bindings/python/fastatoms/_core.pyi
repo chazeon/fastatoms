@@ -12,6 +12,9 @@ from numpy.typing import ArrayLike, NDArray
 class InputError(ValueError): ...
 class FormatError(ValueError): ...
 
+class FrameError(ValueError):
+    """A framing error from ``scan.Scanner.push``. Its ``frame`` attribute is the frame it names, 0 for none."""
+
 class Atoms:
     info: dict[str, Any]
 
@@ -208,3 +211,21 @@ class symmetry:
         angle_tolerance: SupportsFloat = -1.0,
         use_labels: bool = False,
     ) -> Atoms: ...
+
+class scan:
+    """The ``fastatoms._core.scan`` submodule, typed as a namespace."""
+
+    class Scanner:
+        """Finds the frames of a trajectory in bytes pushed in any size.
+
+        The scanner holds the bytes after its last complete line, so push the bytes that
+        come next. Offsets count from the start of the input, a BOM included.
+        """
+
+        def __init__(self, format: str, cursor: bytes | None = None) -> None: ...
+        def push(self, data: bytes | memoryview | Any, final: bool) -> NDArray[Any]:
+            """Frames completed by ``data``: an (m, 6) float64 array of number, start, end,
+            timestep (NaN if none), header start and header end (-1 if none)."""
+            ...
+        @property
+        def cursor(self) -> bytes: ...
