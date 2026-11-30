@@ -314,6 +314,43 @@ def test_guess_format_content_keeps_xdatcar_with_configuration_line() -> None:
     assert fastatoms.guess_format("", XDATCAR_ONE) == "xdatcar"
 
 
+def test_guess_format_prefix_head_is_not_a_whole_input() -> None:
+    # gemmy passes the first 4096 chars of a POSCAR whose species line runs past them. Taken as
+    # the whole input, that prefix sniffs as a cut XDATCAR; with final=False it guesses nothing.
+    species = " ".join(f"Mg{i}" for i in range(800))
+    counts = " ".join(["1"] * 800)
+    poscar = "unique labels\n1.0\n 8 0 0\n 0 8 0\n 0 0 8\n" + species + "\n" + counts + "\nDirect\n"
+    poscar += "0.0 0.0 0.0\n" * 800
+    prefix = poscar[:4096]
+    assert len(poscar) > 4096
+    assert fastatoms.guess_format("", prefix, final=False) == ""
+    assert fastatoms.guess_format("", poscar, final=True) == "vasp"
+    assert fastatoms.guess_format("", poscar) == "vasp"
+
+
+def test_guess_format_prefix_of_real_layouts_keeps_its_format() -> None:
+    require_format("xdatcar")
+    require_format("lammps-dump")
+    require_format("extxyz")
+    xdatcar = (
+        XDATCAR_ONE
+        + "Direct configuration=     2\n0.1 0.1 0.1\n0.2 0.2 0.2\n0.3 0.3 0.3\n"
+        + "Direct configuration=     3\n0.1 0.1 0.1\n0.2 0.2 0.2\n0.3 0.3 0.3\n"
+    )
+    assert fastatoms.guess_format("", xdatcar[:-5], final=False) == "xdatcar"
+    assert fastatoms.guess_format("", xdatcar, final=True) == "xdatcar"
+    dump = DUMP_FRAME * 2
+    assert fastatoms.guess_format("", dump[:-7], final=False) == "lammps-dump"
+    extxyz = "3\nc\nFe 0 0 0\nO 1 1 1\nH 2 2 2\n" * 4
+    assert fastatoms.guess_format("", extxyz[:-6], final=False) == "extxyz"
+
+
+DUMP_FRAME = (
+    "ITEM: TIMESTEP\n0\nITEM: NUMBER OF ATOMS\n3\nITEM: BOX BOUNDS pp pp pp\n0 10\n0 10\n0 10\n"
+    "ITEM: ATOMS id type x y z\n1 1 0 0 0\n2 1 1 1 1\n3 2 2 2 2\n"
+)
+
+
 def test_available_formats_and_can_write_are_consistent() -> None:
     names = fastatoms.available_formats()
     assert isinstance(names, list)

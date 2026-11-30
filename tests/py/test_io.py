@@ -229,6 +229,28 @@ def test_label_poscar_with_no_name_is_read_without_a_format(tmp_path: Path) -> N
     assert len(fastatoms.io.read(path)) == 8
 
 
+def test_long_nameless_poscar_reads_without_a_format() -> None:
+    # More than 4096 bytes: the guess sees a prefix, and the POSCAR's header is inside it.
+    require_format("vasp")
+    rows = "".join(f"{0.005 * k:.4f} 0.5 0.25\n" for k in range(400))
+    text = "unique labels\n1.0\n 8 0 0\n 0 8 0\n 0 0 8\nMg O\n200 200\nDirect\n" + rows
+    assert len(text) > 4096
+    atoms = fastatoms.io.read(stdio.StringIO(text))
+    assert len(atoms) == 400
+    assert list(atoms.symbols[:1]) == ["Mg"] and list(atoms.symbols[-1:]) == ["O"]
+
+
+def test_poscar_species_longer_than_the_guess_head_is_not_an_xdatcar() -> None:
+    # gemmy's case through read(): the species line runs past the 4096-byte head. The guess
+    # must not call the cut header an XDATCAR; with no name it cannot decide and says so.
+    species = " ".join(f"Mg{i}" for i in range(800))
+    counts = " ".join(["1"] * 800)
+    text = "unique labels\n1.0\n 8 0 0\n 0 8 0\n 0 0 8\n" + species + "\n" + counts + "\nDirect\n"
+    text += "0.0 0.0 0.0\n" * 800
+    with pytest.raises(ValueError, match="cannot determine"):
+        fastatoms.io.read(stdio.StringIO(text))
+
+
 def test_unnamed_xyz_stream_is_guessed_from_content() -> None:
     atoms = fastatoms.io.read(stdio.StringIO("1\n\nH 0 0 0\n"))
     assert list(atoms.symbols) == ["H"]

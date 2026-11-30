@@ -63,7 +63,13 @@ public:
 /// Format from a file name (`POSCAR`, `CONTCAR`, `*.vasp`, `*.xyz`,
 /// `*.extxyz`, `*.cif`, `*.data`/`*.lmp`, `*.dump`/`*.lammpstrj`), falling
 /// back to sniffing the first bytes of `head`. Empty if unknown.
-[[nodiscard]] std::string guess_format(std::string_view filename, std::string_view head = {});
+///
+/// `final` says whether `head` is the whole input (the default) or only its first
+/// bytes. A prefix may end inside a line or a header, so when `final` is false the
+/// sniffing does not decide on the lines it cannot see (an undecided sniff falls
+/// through to the other rules), and a POSCAR rule does not read a partial last line.
+[[nodiscard]] std::string guess_format(std::string_view filename, std::string_view head = {},
+                                       bool final = true);
 
 /// Names of the formats compiled into this build, e.g.
 /// {"vasp", "xyz", "extxyz", "cif", "lammps-data", "lammps-dump"}.

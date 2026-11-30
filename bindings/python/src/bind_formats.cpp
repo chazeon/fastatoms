@@ -47,11 +47,12 @@ void bind_formats(py::module_& m) {
 
     m.def(
         "guess_format",
-        [](const std::string& filename, const std::string& head) {
-            return io::guess_format(filename, head);
+        [](const std::string& filename, const std::string& head, bool final) {
+            return io::guess_format(filename, head, final);
         },
-        py::arg("filename"), py::arg("head") = std::string{},
-        "Format name from a file name, falling back to the first bytes; '' if unknown.");
+        py::arg("filename"), py::arg("head") = std::string{}, py::arg("final") = true,
+        "Format name from a file name, falling back to the first bytes; '' if unknown. "
+        "final=False says that head is only a prefix of the input.");
 
     m.def("available_formats", &io::available_formats,
           "Format names compiled into this build.");

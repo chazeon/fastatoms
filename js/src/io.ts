@@ -132,10 +132,10 @@ function baseName(filename: string | undefined): string | undefined {
  * a strong content signature (a LAMMPS dump magic line in traj.xyz) wins over
  * the extension. This layer only passes both on.
  */
-function guessOrFail(filename: string | undefined, head: string, label: string): string {
+function guessOrFail(filename: string | undefined, head: string, whole: boolean, label: string): string {
   const mod = requireModule();
   const name = baseName(filename) ?? "";
-  const guessed = native(() => mod.guessFormat(name, head));
+  const guessed = native(() => mod.guessFormat(name, head, whole));
   if (guessed === "") {
     throw new Error(
       `cannot determine the structure format of ${label}: pass { format }, or a { filename } with a known extension`,
@@ -156,8 +156,26 @@ function resolveFormat(
   if (format !== undefined && format !== "") {
     return format;
   }
-  const head = typeof text === "string" ? text.slice(0, GUESS_HEAD_CHARS) : decodeHead(text, GUESS_HEAD_CHARS);
-  return guessOrFail(filename, head, label);
+  const { head, whole } = guessHead(text);
+  return guessOrFail(filename, head, whole, label);
+}
+
+/**
+ * The head the format guess sees, and whether it is the whole text. A head that
+ * is only a prefix tells the core so: its sniff does not decide on lines it
+ * cannot see.
+ */
+function guessHead(text: string | Uint8Array): { head: string; whole: boolean } {
+  if (typeof text === "string") {
+    return { head: text.slice(0, GUESS_HEAD_CHARS), whole: text.length <= GUESS_HEAD_CHARS };
+  }
+  // A UTF-8 character is at least a quarter of a UTF-16 unit, so more than 4 * chars
+  // bytes is more than chars units: the text is not whole. Otherwise decode it all.
+  if (text.length > 4 * GUESS_HEAD_CHARS) {
+    return { head: decodeHead(text, GUESS_HEAD_CHARS), whole: false };
+  }
+  const all = new TextDecoder("utf-8", { ignoreBOM: true }).decode(text);
+  return { head: all.slice(0, GUESS_HEAD_CHARS), whole: all.length <= GUESS_HEAD_CHARS };
 }
 
 // ---------------------------------------------------------------------------
@@ -343,7 +361,7 @@ export function write(atoms: Atoms | readonly Atoms[], options: WriteOptions = {
     if (filename === undefined || filename === "") {
       throw new Error("write: { format } is required (or a { filename } with a known extension)");
     }
-    format = guessOrFail(filename, "", `"${filename}"`);
+    format = guessOrFail(filename, "", true, `"${filename}"`);
   }
 
   const mod = requireModule();

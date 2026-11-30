@@ -232,6 +232,34 @@ test("format guess with no filename: a one-frame POSCAR with species labels is r
   assert.deepEqual(atoms.getChemicalSymbols().slice(4), ["O", "O", "O", "O"]);
 });
 
+test("format guess with no filename: a text longer than the 4096-char head is guessed from a prefix", {
+  skip: !has("vasp"),
+}, () => {
+  // 400 atoms, more than 4096 chars: the head is a prefix, and the POSCAR header is inside it.
+  const rows = Array.from({ length: 400 }, (_, k) => `${(0.005 * k).toFixed(4)} 0.5 0.25`);
+  const text = ["unique labels", "1.0", " 8 0 0", " 0 8 0", " 0 0 8", "Mg O", "200 200", "Direct", ...rows, ""].join(
+    "\n",
+  );
+  assert.ok(text.length > 4096);
+  const atoms = io.read(text);
+  assert.equal(atoms.length, 400);
+  assert.equal(atoms.getChemicalSymbols()[0], "Mg");
+  assert.equal(atoms.getChemicalSymbols()[399], "O");
+});
+
+test("format guess with no filename: a POSCAR whose species line runs past the head is not an xdatcar", {
+  skip: !has("vasp"),
+}, () => {
+  // gemmy's case: the first 4096 chars cut the species line. The guess must not call
+  // the cut header an XDATCAR; with no name it cannot decide, and says so.
+  const species = Array.from({ length: 800 }, (_, k) => `Mg${k}`).join(" ");
+  const counts = Array.from({ length: 800 }, () => "1").join(" ");
+  const text = ["unique labels", "1.0", " 8 0 0", " 0 8 0", " 0 0 8", species, counts, "Direct"]
+    .concat(Array.from({ length: 800 }, () => "0.0 0.0 0.0"))
+    .join("\n");
+  assert.throws(() => io.read(text), /cannot determine/);
+});
+
 test("format guess with no filename: plain XYZ text is read as xyz", { skip: !has("xyz") && !has("extxyz") }, () => {
   const atoms = io.read("1\n\nH 0 0 0\n");
   assert.equal(atoms.length, 1);

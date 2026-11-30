@@ -62,11 +62,12 @@ def _text(raw: bytes | str) -> str:
         return raw.decode("latin-1")
 
 
-def _head(raw: bytes | str) -> str:
-    """The first bytes of the contents, as text, for format sniffing."""
+def _head(raw: bytes | str) -> tuple[str, bool]:
+    """The first bytes of the contents, as text, for format sniffing, and whether that is all of them."""
+    whole = len(raw) <= _SNIFF_BYTES
     if isinstance(raw, str):
-        return raw[:_SNIFF_BYTES].removeprefix("﻿")
-    return raw[:_SNIFF_BYTES].removeprefix(_UTF8_BOM).decode("utf-8", "ignore")
+        return raw[:_SNIFF_BYTES].removeprefix("﻿"), whole
+    return raw[:_SNIFF_BYTES].removeprefix(_UTF8_BOM).decode("utf-8", "ignore"), whole
 
 
 def _strip_gz(name: str) -> str:
@@ -114,11 +115,13 @@ def _split_at_sign(filename: Any, index: Any, do_not_split_by_at_sign: bool) -> 
     return base, parsed
 
 
-def _guess(name: str | None, head: str, format: str | None) -> str:
-    """The format name: the explicit one, else the core's guess from name and head."""
+def _guess(name: str | None, head: str, format: str | None, final: bool = True) -> str:
+    """The format name: the explicit one, else the core's guess from name and head.
+
+    ``final`` is False when ``head`` holds only the first bytes of the contents."""
     if format is not None:
         return format
-    fmt = _core.guess_format(_strip_gz(name) if name else "", head)
+    fmt = _core.guess_format(_strip_gz(name) if name else "", head, final=final)
     if not fmt:
         label = name if name else "<file object>"
         raise ValueError(f"cannot determine the file format of {label!r}; pass format=")
@@ -161,7 +164,8 @@ def read_string(text: str | bytes, format: str, index: Any = None, **kwargs: Any
 def _read_resolved(filename: Any, index: Any, format: str | None, kwargs: dict[str, Any]) -> Atoms | list[Atoms]:
     """Read ``filename`` with an already-split path and index."""
     data, name = _load(filename)
-    fmt = _guess(name, _head(data), format)
+    head, whole = _head(data)
+    fmt = _guess(name, head, format, whole)
     return _frames(_text(data), fmt, index, kwargs)
 
 

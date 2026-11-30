@@ -72,7 +72,12 @@ io.write(frames, { format: "cif" });                // list: xyz, extxyz, cif, x
   cannot be 0; anything else throws before a frame is read.
 - Format: from `format`, else from the filename, else from the content. A
   `.gz` suffix is ignored for the guess. An unknown format throws an Error that
-  names the file.
+  names the file. The content guess reads the first 4096 characters (or bytes
+  for a `Uint8Array`); when the text is longer, that head is a prefix and the
+  guess says so to the core, so a header cut at the end of the head is not read
+  as a complete one. Without a name, a text whose head holds too few complete
+  lines to decide, or a POSCAR whose header is longer than the head, needs
+  `format` or a `filename`.
 - Gzip: bytes that start with `1f 8b` are inflated with `DecompressionStream`
   on the Blob/File path. Gzipped strings or buffers are an error.
 - `io.write` returns text. A list is written as several frames (xyz, extxyz) or

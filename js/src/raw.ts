@@ -44,7 +44,8 @@ export interface RawModule {
   /** `read` over UTF-8 bytes, copied once into the heap; no string is made. */
   readBytes(bytes: Uint8Array, format: string, optionsJSON: string): RawAtoms;
   write(atoms: RawAtoms, format: string, optionsJSON: string): string;
-  guessFormat(filename: string, head: string): string;
+  /** The format from the name and the head; `whole` is false when the head is only a prefix of the input. */
+  guessFormat(filename: string, head: string, whole: boolean): string;
   availableFormats(): string[];
   canWrite(format: string): boolean;
   /** Whether `format` holds more than one frame (xyz, extxyz, cif). */

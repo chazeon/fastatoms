@@ -807,8 +807,8 @@ std::string write_js(const fa::Atoms& atoms, const std::string& format, const st
     return guarded([&] { return fa::io::write(atoms, format, parse_options(options)); });
 }
 
-std::string guess_format_js(const std::string& name, const std::string& head) {
-    return guarded([&] { return fa::io::guess_format(name, head); });
+std::string guess_format_js(const std::string& name, const std::string& head, bool final) {
+    return guarded([&] { return fa::io::guess_format(name, head, final); });
 }
 
 /// Several frames as one text. `frames` is a JS array of Atoms handles; each

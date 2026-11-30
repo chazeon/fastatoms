@@ -565,4 +565,48 @@ FA_TEST(item20_poscar_content_guess_and_read) {
     FA_CHECK(read(xd, guess_format("", xd)).size() == 1);
 }
 
+// Item 21: a head that is only a prefix of the input (guess_format's final = false).
+// gemmy passes the first 4096 chars of a file: a POSCAR whose species line runs past
+// that must not sniff as a cut XDATCAR, and a prefix of a real layout must still
+// guess its own format.
+FA_TEST(item21_prefix_heads_are_not_whole_inputs) {
+    // A POSCAR with unique labels, 800 atoms: the species line is longer than 4096 chars.
+    std::string species;
+    std::string counts;
+    std::string rows;
+    for (int i = 0; i < 800; ++i) {
+        species += "Mg" + std::to_string(i) + " ";
+        counts += "1 ";
+        rows += "0.0 0.0 0.0\n";
+    }
+    species.pop_back();
+    counts.pop_back();
+    const std::string poscar = "unique labels\n1.0\n 8 0 0\n 0 8 0\n 0 0 8\n" + species + "\n" + counts +
+                               "\nDirect\n" + rows;
+    FA_CHECK(poscar.size() > 4096);
+    const std::string prefix = poscar.substr(0, 4096);
+    // The head is cut inside the species line: no format, not an XDATCAR.
+    FA_CHECK(guess_format("", prefix, false) == "");
+    // The whole text is still a POSCAR.
+    FA_CHECK(guess_format("", poscar) == "vasp");
+
+    // A real XDATCAR cut inside its last row (more than 10 complete lines): still an XDATCAR.
+    const std::string xd = xdatcar_one("Direct configuration=     1") +
+                           "Direct configuration=     2\n0.1 0.1 0.1\n0.2 0.2 0.2\n0.3 0.3 0.3\n"
+                           "Direct configuration=     3\n0.1 0.1 0.1\n0.2 0.2 0.2\n0.3 0.3 0.3\n";
+    FA_CHECK(guess_format("", xd, false) == "xdatcar");
+    FA_CHECK(guess_format("", xd.substr(0, xd.size() - 5), false) == "xdatcar");
+
+    // Prefixes of a dump and of an extended XYZ still guess their formats.
+    const std::string dump = std::string(kDumpFrame) + kDumpFrame;
+    FA_CHECK(guess_format("", dump.substr(0, dump.size() - 7), false) == "lammps-dump");
+    std::string xyz;
+    for (int f = 0; f < 4; ++f) {
+        xyz += "3\nc\nFe 0 0 0\nO 1 1 1\nH 2 2 2\n";
+    }
+    FA_CHECK(guess_format("", xyz.substr(0, xyz.size() - 6), false) == "extxyz");
+    // The whole-input default is unchanged for the same text.
+    FA_CHECK(guess_format("", xd, true) == "xdatcar");
+}
+
 FA_TEST_MAIN()

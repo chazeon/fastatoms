@@ -502,7 +502,7 @@ bool is_all_integers(const std::vector<std::string_view>& fields) {
 /// counts, an optional "Selective dynamics" line, then a "Direct" or "Cartesian" line.
 /// The species may be labels (Fe_pv), elements or absent: only the counts line is read
 /// as integers. An XDATCAR is not one: its header carries a configuration= line.
-bool has_poscar_layout(std::string_view head) {
+bool has_poscar_layout(std::string_view head, bool final) {
     constexpr std::string_view kBom = "\xEF\xBB\xBF";
     if (head.starts_with(kBom)) {
         head.remove_prefix(kBom.size());
@@ -510,7 +510,11 @@ bool has_poscar_layout(std::string_view head) {
     if (head.find("configuration=") != std::string_view::npos) {
         return false;
     }
-    const std::vector<std::string_view> lines = head_lines(head);
+    std::vector<std::string_view> lines = head_lines(head);
+    // A head that is a prefix may end inside a line: that line is not read.
+    if (!final && !head.empty() && head.back() != '\n' && !lines.empty()) {
+        lines.pop_back();
+    }
     // A blank title is an XDATCAR header's (the spec's blank-title rule), not a POSCAR's.
     if (lines.size() < 7 || trim_view(lines[0]).empty()) {
         return false;
@@ -565,7 +569,7 @@ bool has_lammps_data_signature(const util::LineIndex& lines) {
 
 }  // namespace
 
-std::string guess_format(std::string_view filename, std::string_view head) {
+std::string guess_format(std::string_view filename, std::string_view head, bool final) {
     std::string name = lower(filename);
     if (const auto slash = name.find_last_of("/\\"); slash != std::string::npos) {
         name = name.substr(slash + 1);
@@ -599,10 +603,10 @@ std::string guess_format(std::string_view filename, std::string_view head) {
         const util::LineIndex lines(head);
         // The layouts the scanner frames are found by its sniff (the spec's "Format by
         // content"): it reads the first non-blank line, not any line.
-        const std::string_view layout = scan::sniff(head, true);
+        const std::string_view layout = scan::sniff(head, final);
         if (layout == "lammps-dump") {
             guess = "lammps-dump";
-        } else if (has_poscar_layout(head)) {
+        } else if (has_poscar_layout(head, final)) {
             // A POSCAR with no configuration= line. The sniff can call a header cut at its
             // "Direct" line an XDATCAR, and it reads no POSCAR at all, so the layout is checked here.
             guess = "vasp";
@@ -635,7 +639,7 @@ std::string guess_format(std::string_view filename, std::string_view head) {
             guess = "lammps-data";
         }
     }
-    if (guess.empty() && !has_ext && !head.empty() && scan::sniff(head, true) == "extxyz") {
+    if (guess.empty() && !has_ext && !head.empty() && scan::sniff(head, final) == "extxyz") {
         guess = "extxyz";  // the extxyz reader also reads plain XYZ
     }
     const auto available = available_formats();
