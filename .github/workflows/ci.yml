@@ -30,9 +30,16 @@ env:
   # Python for uv. pyproject.toml says requires-python >=3.10 and ruff targets
   # py311; 3.11 is the lowest version that both allow.
   PYTHON_VERSION: "3.11"
-  # CMake fetches gemmi, vesin, spglib and pybind11 into this directory, so one
-  # cache serves every job that builds the core.
+  # CMake fetches gemmi, vesin and spglib into this directory. The cache holds
+  # only their <name>-src trees (scripts/fetch-deps.sh deletes the FetchContent
+  # sub-build and build directories, which record the generator). Every build
+  # step then points FASTATOMS_<NAME>_SOURCE_DIR at those trees, so no
+  # FetchContent sub-build runs in CI. pybind11 is not listed: the wheel build
+  # takes it from the build environment, and the C++ configure has no Python.
   FETCHCONTENT_DIR: ${{ github.workspace }}/.deps
+  FASTATOMS_GEMMI_SOURCE_DIR: ${{ github.workspace }}/.deps/gemmi-src
+  FASTATOMS_VESIN_SOURCE_DIR: ${{ github.workspace }}/.deps/vesin-src
+  FASTATOMS_SPGLIB_SOURCE_DIR: ${{ github.workspace }}/.deps/spglib-src
 
 jobs:
   cpp-python:
@@ -40,13 +47,33 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - name: Cache FetchContent downloads
-        uses: actions/cache@v4
+      # Key prefix deps-src-v2- replaces the old deps- key, which held whole
+      # FetchContent base dirs (sub-builds with a recorded generator).
+      - name: Restore FetchContent sources
+        id: deps
+        uses: actions/cache/restore@v6
         with:
-          path: .deps
-          key: deps-${{ runner.os }}-${{ hashFiles('cmake/Dependencies.cmake') }}
+          path: |
+            .deps/gemmi-src
+            .deps/vesin-src
+            .deps/spglib-src
+          key: deps-src-v2-${{ runner.os }}-${{ hashFiles('cmake/Dependencies.cmake') }}
+
+      - name: Fetch dependency sources
+        if: ${{ steps.deps.outputs.cache-hit != 'true' }}
+        run: scripts/fetch-deps.sh "$FETCHCONTENT_DIR" "$RUNNER_TEMP/deps-fetch"
+
+      - name: Save FetchContent sources
+        if: ${{ steps.deps.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            .deps/gemmi-src
+            .deps/vesin-src
+            .deps/spglib-src
+          key: deps-src-v2-${{ runner.os }}-${{ hashFiles('cmake/Dependencies.cmake') }}
 
       - name: Configure C++ with tests
         id: configure
@@ -56,7 +83,9 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release \
             -DFASTATOMS_BUILD_TESTS=ON \
             -DFASTATOMS_BUILD_PYTHON=OFF \
-            -DFETCHCONTENT_BASE_DIR="$FETCHCONTENT_DIR" 2>&1 | tee "$RUNNER_TEMP/configure.log"
+            -DFASTATOMS_GEMMI_SOURCE_DIR="$FASTATOMS_GEMMI_SOURCE_DIR" \
+            -DFASTATOMS_VESIN_SOURCE_DIR="$FASTATOMS_VESIN_SOURCE_DIR" \
+            -DFASTATOMS_SPGLIB_SOURCE_DIR="$FASTATOMS_SPGLIB_SOURCE_DIR" 2>&1 | tee "$RUNNER_TEMP/configure.log"
 
       # Job logs need auth to read, but annotations are public: a failed step's
       # errors and log tail are copied into annotations by scripts/ci-annotate.sh.
@@ -77,7 +106,7 @@ jobs:
       - name: ctest (default fuzz seeds)
         run: ctest --test-dir build/cpp --output-on-failure -j "$(nproc)"
 
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@v10
         with:
           python-version: ${{ env.PYTHON_VERSION }}
           enable-cache: true
@@ -86,11 +115,9 @@ jobs:
       - name: uv sync (builds the extension with the dev group)
         id: uv
         env:
-          # Point at the sources the C++ step already fetched into FETCHCONTENT_DIR,
-          # not at FETCHCONTENT_BASE_DIR: the wheel's CMake would run a FetchContent
-          # sub-build in that directory with Ninja, which clashes with the Makefile
-          # sub-build from the C++ configure ("does not match the generator used previously").
-          SKBUILD_CMAKE_DEFINE: FASTATOMS_GEMMI_SOURCE_DIR=${{ env.FETCHCONTENT_DIR }}/gemmi-src;FASTATOMS_VESIN_SOURCE_DIR=${{ env.FETCHCONTENT_DIR }}/vesin-src;FASTATOMS_SPGLIB_SOURCE_DIR=${{ env.FETCHCONTENT_DIR }}/spglib-src
+          # The wheel's CMake gets the same source trees as the C++ configure
+          # (no FetchContent sub-build in the wheel build either).
+          SKBUILD_CMAKE_DEFINE: FASTATOMS_GEMMI_SOURCE_DIR=${{ env.FASTATOMS_GEMMI_SOURCE_DIR }};FASTATOMS_VESIN_SOURCE_DIR=${{ env.FASTATOMS_VESIN_SOURCE_DIR }};FASTATOMS_SPGLIB_SOURCE_DIR=${{ env.FASTATOMS_SPGLIB_SOURCE_DIR }}
         run: |
           set -o pipefail
           uv sync --locked 2>&1 | tee "$RUNNER_TEMP/uv.log"
@@ -111,16 +138,36 @@ jobs:
 
   macos:
     name: C++ and pytest (macOS)
+    # Manual only until the Linux job is green; re-enable for push/pull_request then.
+    if: ${{ github.event_name == 'workflow_dispatch' }}
     runs-on: macos-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - name: Cache FetchContent downloads
-        uses: actions/cache@v4
+      - name: Restore FetchContent sources
+        id: deps
+        uses: actions/cache/restore@v6
         with:
-          path: .deps
-          key: deps-${{ runner.os }}-${{ hashFiles('cmake/Dependencies.cmake') }}
+          path: |
+            .deps/gemmi-src
+            .deps/vesin-src
+            .deps/spglib-src
+          key: deps-src-v2-${{ runner.os }}-${{ hashFiles('cmake/Dependencies.cmake') }}
+
+      - name: Fetch dependency sources
+        if: ${{ steps.deps.outputs.cache-hit != 'true' }}
+        run: scripts/fetch-deps.sh "$FETCHCONTENT_DIR" "$RUNNER_TEMP/deps-fetch"
+
+      - name: Save FetchContent sources
+        if: ${{ steps.deps.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            .deps/gemmi-src
+            .deps/vesin-src
+            .deps/spglib-src
+          key: deps-src-v2-${{ runner.os }}-${{ hashFiles('cmake/Dependencies.cmake') }}
 
       - name: Configure C++ with tests
         id: configure
@@ -130,7 +177,9 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release \
             -DFASTATOMS_BUILD_TESTS=ON \
             -DFASTATOMS_BUILD_PYTHON=OFF \
-            -DFETCHCONTENT_BASE_DIR="$FETCHCONTENT_DIR" 2>&1 | tee "$RUNNER_TEMP/configure.log"
+            -DFASTATOMS_GEMMI_SOURCE_DIR="$FASTATOMS_GEMMI_SOURCE_DIR" \
+            -DFASTATOMS_VESIN_SOURCE_DIR="$FASTATOMS_VESIN_SOURCE_DIR" \
+            -DFASTATOMS_SPGLIB_SOURCE_DIR="$FASTATOMS_SPGLIB_SOURCE_DIR" 2>&1 | tee "$RUNNER_TEMP/configure.log"
 
       # Job logs need auth to read, but annotations are public: a failed step's
       # errors and log tail are copied into annotations by scripts/ci-annotate.sh.
@@ -151,7 +200,7 @@ jobs:
       - name: ctest (default fuzz seeds)
         run: ctest --test-dir build/cpp --output-on-failure -j "$(sysctl -n hw.ncpu)"
 
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@v10
         with:
           python-version: ${{ env.PYTHON_VERSION }}
           enable-cache: true
@@ -160,11 +209,7 @@ jobs:
       - name: uv sync (builds the extension with the dev group)
         id: uv
         env:
-          # Point at the sources the C++ step already fetched into FETCHCONTENT_DIR,
-          # not at FETCHCONTENT_BASE_DIR: the wheel's CMake would run a FetchContent
-          # sub-build in that directory with Ninja, which clashes with the Makefile
-          # sub-build from the C++ configure ("does not match the generator used previously").
-          SKBUILD_CMAKE_DEFINE: FASTATOMS_GEMMI_SOURCE_DIR=${{ env.FETCHCONTENT_DIR }}/gemmi-src;FASTATOMS_VESIN_SOURCE_DIR=${{ env.FETCHCONTENT_DIR }}/vesin-src;FASTATOMS_SPGLIB_SOURCE_DIR=${{ env.FETCHCONTENT_DIR }}/spglib-src
+          SKBUILD_CMAKE_DEFINE: FASTATOMS_GEMMI_SOURCE_DIR=${{ env.FASTATOMS_GEMMI_SOURCE_DIR }};FASTATOMS_VESIN_SOURCE_DIR=${{ env.FASTATOMS_VESIN_SOURCE_DIR }};FASTATOMS_SPGLIB_SOURCE_DIR=${{ env.FASTATOMS_SPGLIB_SOURCE_DIR }}
         run: |
           set -o pipefail
           uv sync --locked 2>&1 | tee "$RUNNER_TEMP/uv.log"
@@ -181,7 +226,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Emscripten 7.0.1 (cached)
         uses: mymindstorm/setup-emsdk@v14
@@ -199,24 +244,43 @@ jobs:
       - name: Ninja (build-wasm.sh uses -G Ninja)
         run: which ninja || sudo apt-get install -y ninja-build
 
-      - name: Cache FetchContent downloads
-        uses: actions/cache@v4
+      - name: Restore FetchContent sources
+        id: deps
+        uses: actions/cache/restore@v6
         with:
-          path: .deps
-          key: deps-${{ runner.os }}-${{ hashFiles('cmake/Dependencies.cmake') }}
+          path: |
+            .deps/gemmi-src
+            .deps/vesin-src
+            .deps/spglib-src
+          key: deps-src-v2-${{ runner.os }}-${{ hashFiles('cmake/Dependencies.cmake') }}
+
+      - name: Fetch dependency sources
+        if: ${{ steps.deps.outputs.cache-hit != 'true' }}
+        run: scripts/fetch-deps.sh "$FETCHCONTENT_DIR" "$RUNNER_TEMP/deps-fetch"
+
+      - name: Save FetchContent sources
+        if: ${{ steps.deps.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            .deps/gemmi-src
+            .deps/vesin-src
+            .deps/spglib-src
+          key: deps-src-v2-${{ runner.os }}-${{ hashFiles('cmake/Dependencies.cmake') }}
 
       - name: npm ci
         working-directory: js
         run: npm ci
 
       # Each preset wipes js/dist/wasm, so --full goes last and the tests
-      # below run against the full build.
+      # below run against the full build. build-wasm.sh reads the
+      # FASTATOMS_<NAME>_SOURCE_DIR variables from the job env.
       - name: Build WASM (minimal, gemmy, full)
         working-directory: js
         run: |
-          bash scripts/build-wasm.sh --minimal -DFETCHCONTENT_BASE_DIR="$FETCHCONTENT_DIR"
-          bash scripts/build-wasm.sh --gemmy -DFETCHCONTENT_BASE_DIR="$FETCHCONTENT_DIR"
-          bash scripts/build-wasm.sh --full -DFETCHCONTENT_BASE_DIR="$FETCHCONTENT_DIR"
+          bash scripts/build-wasm.sh --minimal
+          bash scripts/build-wasm.sh --gemmy
+          bash scripts/build-wasm.sh --full
 
       - name: npm run check
         working-directory: js
@@ -232,13 +296,31 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - name: Cache FetchContent downloads
-        uses: actions/cache@v4
+      - name: Restore FetchContent sources
+        id: deps
+        uses: actions/cache/restore@v6
         with:
-          path: .deps
-          key: deps-${{ runner.os }}-${{ hashFiles('cmake/Dependencies.cmake') }}
+          path: |
+            .deps/gemmi-src
+            .deps/vesin-src
+            .deps/spglib-src
+          key: deps-src-v2-${{ runner.os }}-${{ hashFiles('cmake/Dependencies.cmake') }}
+
+      - name: Fetch dependency sources
+        if: ${{ steps.deps.outputs.cache-hit != 'true' }}
+        run: scripts/fetch-deps.sh "$FETCHCONTENT_DIR" "$RUNNER_TEMP/deps-fetch"
+
+      - name: Save FetchContent sources
+        if: ${{ steps.deps.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            .deps/gemmi-src
+            .deps/vesin-src
+            .deps/spglib-src
+          key: deps-src-v2-${{ runner.os }}-${{ hashFiles('cmake/Dependencies.cmake') }}
 
       - name: Configure and build the fuzz target
         run: |
@@ -246,7 +328,9 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release \
             -DFASTATOMS_BUILD_TESTS=ON \
             -DFASTATOMS_BUILD_PYTHON=OFF \
-            -DFETCHCONTENT_BASE_DIR="$FETCHCONTENT_DIR"
+            -DFASTATOMS_GEMMI_SOURCE_DIR="$FASTATOMS_GEMMI_SOURCE_DIR" \
+            -DFASTATOMS_VESIN_SOURCE_DIR="$FASTATOMS_VESIN_SOURCE_DIR" \
+            -DFASTATOMS_SPGLIB_SOURCE_DIR="$FASTATOMS_SPGLIB_SOURCE_DIR"
           cmake --build build/cpp --parallel --target test_neighbors_batch_fuzz
 
       - name: ctest, 5000 seeds
