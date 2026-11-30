@@ -13,6 +13,7 @@
 /// cursor, end() before the final push, a framing error. Its `frame` is the frame
 /// it names, None for none. A `name` is prepended to the message as "name: ".
 
+#include <cmath>
 #include <cstdint>
 #include <limits>
 #include <memory>
@@ -90,9 +91,10 @@ void bind_scan(py::module_& m) {
                  return made;
              }),
              py::arg("format"), py::arg("cursor") = py::none(), py::arg("name") = py::none(),
-             "Scanner for `format` (\"lines-test\" is the test machine, built only in test builds). "
-             "`cursor` is the bytes of a saved cursor: the scan resumes there. `name` is prepended "
-             "to the messages of its errors.")
+             "Scanner for `format`: \"lammps-dump\" (or \"dump\"), \"extxyz\", \"xdatcar\" (or "
+             "\"vasp-xdatcar\"), or \"lines-test\" in test builds. The input must be that layout by "
+             "its content (see sniff). `cursor` is the bytes of a saved cursor: the scan resumes "
+             "there. `name` is prepended to the messages of its errors.")
         .def(
             "push",
             [frame_error](PyScanner& self, const py::buffer& data, bool final) {
@@ -155,8 +157,59 @@ void bind_scan(py::module_& m) {
         .def_property_readonly(
             "cursor",
             [](const PyScanner& self) { return py::bytes(self.stream.cursor().to_bytes()); },
-            "The cursor as bytes (72 bytes, little endian). Pass it to a new Scanner to resume; "
-            "that Scanner is then fed from the cursor's offset on.");
+            "The cursor as bytes (little endian: 48 bytes, then 8 per machine word). Pass it to a "
+            "new Scanner to resume; that Scanner is then fed from the cursor's offset on.");
+
+    scan.def(
+        "sniff",
+        [frame_error](const py::buffer& data, bool final) {
+            const py::buffer_info info = data.request();
+            if (info.itemsize != 1 || info.ndim > 1 || (info.ndim == 1 && info.strides[0] != info.itemsize)) {
+                throw py::value_error("sniff input must be contiguous bytes");
+            }
+            const std::string_view bytes(static_cast<const char*>(info.ptr), static_cast<std::size_t>(info.size));
+            return std::string(io::scan::sniff(bytes, final));
+        },
+        py::arg("data"), py::arg("final"),
+        "The layout of the input from its first bytes: \"lammps-dump\", \"extxyz\" or \"xdatcar\"; "
+        "\"none\" when it is not a multi-frame layout; \"undecided\" when more bytes are needed "
+        "(only with final=False). A BOM is skipped.");
+
+    scan.def(
+        "frame_text",
+        [frame_error](const py::buffer& data, const std::vector<double>& row, const std::string& format) {
+            if (row.size() != 7) {
+                throw py::value_error("frame_text: a ref is one row of a scanner push (7 values)");
+            }
+            const py::buffer_info info = data.request();
+            if (info.itemsize != 1 || info.ndim > 1 || (info.ndim == 1 && info.strides[0] != info.itemsize)) {
+                throw py::value_error("frame_text input must be contiguous bytes");
+            }
+            const std::string_view bytes(static_cast<const char*>(info.ptr), static_cast<std::size_t>(info.size));
+            // The row layout of Scanner.push: number, start, end, timestep | NaN, header start | -1,
+            // header end | -1, first line.
+            io::scan::FrameRef ref;
+            ref.number = static_cast<std::uint32_t>(row[0]);
+            ref.span = io::scan::Span{static_cast<std::uint64_t>(row[1]), static_cast<std::uint64_t>(row[2])};
+            if (!std::isnan(row[3])) {
+                ref.has_timestep = true;
+                ref.timestep = static_cast<std::int64_t>(row[3]);
+            }
+            if (row[4] >= 0) {
+                ref.has_header = true;
+                ref.header = io::scan::Span{static_cast<std::uint64_t>(row[4]), static_cast<std::uint64_t>(row[5])};
+            }
+            ref.first_line = static_cast<std::uint64_t>(row[6]);
+            try {
+                return io::scan::frame_text(bytes, ref, format);
+            } catch (const io::FormatError& e) {
+                raise_frame_error(frame_error, "", e.what(), 0);
+            }
+        },
+        py::arg("data"), py::arg("ref"), py::arg("format"),
+        "The canonical text of one frame: `ref` is a row of a Scanner.push result, `data` the whole "
+        "input, `format` the layout name (\"lammps-dump\", \"extxyz\" or \"xdatcar\"). Each kept line "
+        "is its content and one LF; the XDATCAR header comes first.");
 }
 
 }  // namespace fastatoms::bindings

@@ -172,6 +172,7 @@ Cursor forged(std::uint64_t frames, std::uint64_t offset, std::uint64_t line) {
     c.frames = frames;
     c.offset = offset;
     c.line = line;
+    c.scratch = {0, 0, 0, 0};
     return c;
 }
 
@@ -466,7 +467,7 @@ FA_TEST(scan_a_forged_cursor_is_rejected) {
     FA_CHECK(valid.cursor().line == 1);
 
     Cursor version = forged(0, 0, 1);
-    version.version = 2;
+    version.version = 3;
     FA_CHECK_THROWS(Scanner("lines-test", &version), FormatError);
 
     Cursor wrong_format = forged(0, 0, 1);
@@ -609,10 +610,11 @@ FA_TEST(scan_cursor_bytes_have_a_fixed_layout_and_round_trip) {
     c.line = 9;
     c.scratch = {10, 11, 12, 13};
     const std::string bytes = c.to_bytes();
-    FA_CHECK(bytes.size() == Cursor::kBytes);
-    FA_CHECK(bytes.size() == 72);
-    // Little endian: version 1 first, the offset's low byte at byte 24.
-    FA_CHECK(static_cast<unsigned char>(bytes[0]) == 1);
+    // The fixed 48-byte header, then 8 bytes per scratch word.
+    FA_CHECK(bytes.size() == Cursor::kHeaderBytes + 8 * 4);
+    FA_CHECK(bytes.size() == 80);
+    // Little endian: version 2 first, the offset's low byte at byte 24.
+    FA_CHECK(static_cast<unsigned char>(bytes[0]) == 2);
     FA_CHECK(static_cast<unsigned char>(bytes[24]) == 0x88);
     FA_CHECK(static_cast<unsigned char>(bytes[31]) == 0x11);
     Cursor back;
@@ -629,13 +631,18 @@ FA_TEST(scan_cursor_from_bytes_rejects_bad_version_and_size) {
     ScanError err;
 
     std::string newer = bytes;
-    newer[0] = 2;
+    newer[0] = 3;
     FA_CHECK(!Cursor::from_bytes(newer, out, err));
     FA_CHECK(err.frame == 0);
     FA_CHECK(err.text.find("version") != std::string::npos);
 
-    FA_CHECK(!Cursor::from_bytes(bytes.substr(0, 71), out, err));
-    FA_CHECK(err.text.find("71 bytes") != std::string::npos);
+    FA_CHECK(!Cursor::from_bytes(bytes.substr(0, 47), out, err));
+    FA_CHECK(err.text.find("47 bytes") != std::string::npos);
+    // A scratch count that does not match the bytes that follow it.
+    std::string short_words = bytes;
+    short_words[40] = 1;
+    FA_CHECK(!Cursor::from_bytes(short_words, out, err));
+    FA_CHECK(err.text.find("scratch words") != std::string::npos);
     FA_CHECK(!Cursor::from_bytes(bytes + "x", out, err));
 }
 
@@ -788,5 +795,73 @@ FA_TEST(frame_reader_xdatcar_rejects_an_empty_span) {
     FA_CHECK_THROWS(fastatoms::io::read_xdatcar_frame("", {}, {}, 1), FormatError);
 }
 #endif
+
+// The layouts: sniffing, the format names, and the canonical frame text.
+
+FA_TEST(scan_sniff_names_the_layout_from_the_first_bytes) {
+    FA_CHECK(sniff("ITEM: TIMESTEP\n0\n", true) == "lammps-dump");
+    FA_CHECK(sniff("\xEF\xBB\xBFITEM: TIMESTEP\n0\n", true) == "lammps-dump");
+    FA_CHECK(sniff("  \n\t\n", true) == "none");
+    FA_CHECK(sniff("", true) == "none");
+    FA_CHECK(sniff("1\nc\n", false) == "undecided");
+    FA_CHECK(sniff("\xEF", false) == "undecided");  // a BOM may be complete in the next push
+}
+
+FA_TEST(scan_format_aliases_are_the_same_layouts) {
+    const Cursor dump = Scanner("dump").cursor();
+    FA_CHECK(dump.format == Scanner("lammps-dump").cursor().format);
+    FA_CHECK(Scanner("vasp-xdatcar").cursor().format == Scanner("xdatcar").cursor().format);
+    FA_CHECK(Scanner("extxyz").cursor().format != dump.format);
+}
+
+FA_TEST(scan_frame_text_is_the_canonical_text_of_a_dump_frame) {
+    const std::string text =
+        "ITEM: TIMESTEP\n4\nITEM: NUMBER OF ATOMS\n1\nITEM: BOX BOUNDS pp pp pp\n0 4\n0 4\n0 4\n"
+        "ITEM: ATOMS id x y z\n1 0 0 0\n";
+    std::vector<FrameRef> refs;
+    ScanError err;
+    Scanner scanner("lammps-dump");
+    FA_CHECK(scanner.push(text, true, refs, err));
+    FA_CHECK(refs.size() == 1);
+    if (refs.size() == 1) {
+        FA_CHECK(frame_text(text, refs[0], "lammps-dump") == text);
+    }
+}
+
+FA_TEST(scan_frame_text_drops_blank_lines_and_keeps_the_extxyz_comment) {
+    // A blank line in a dump frame is dropped; the blank comment line of an extended XYZ frame is kept.
+    const std::string dump =
+        "ITEM: TIMESTEP\n0\n\nITEM: NUMBER OF ATOMS\n1\nITEM: BOX BOUNDS pp pp pp\n0 4\n0 4\n0 4\n"
+        "ITEM: ATOMS id x y z\n1 0 0 0\n";
+    std::vector<FrameRef> refs;
+    ScanError err;
+    Scanner dump_scanner("lammps-dump");
+    FA_CHECK(dump_scanner.push(dump, true, refs, err));
+    if (refs.size() == 1) {
+        FA_CHECK(frame_text(dump, refs[0], "lammps-dump") ==
+                 "ITEM: TIMESTEP\n0\nITEM: NUMBER OF ATOMS\n1\nITEM: BOX BOUNDS pp pp pp\n0 4\n0 4\n0 4\n"
+                 "ITEM: ATOMS id x y z\n1 0 0 0\n");
+    }
+    refs.clear();
+    const std::string xyz = "1\n\nFe 0 0 0\n";
+    Scanner xyz_scanner("extxyz");
+    FA_CHECK(xyz_scanner.push(xyz, true, refs, err));
+    if (refs.size() == 1) {
+        FA_CHECK(frame_text(xyz, refs[0], "extxyz") == "1\n\nFe 0 0 0\n");
+    }
+}
+
+FA_TEST(scan_frame_text_refuses_a_ref_of_another_layout) {
+    const std::string text =
+        "ITEM: TIMESTEP\n4\nITEM: NUMBER OF ATOMS\n1\nITEM: BOX BOUNDS pp pp pp\n0 4\n0 4\n0 4\n"
+        "ITEM: ATOMS id x y z\n1 0 0 0\n";
+    std::vector<FrameRef> refs;
+    ScanError err;
+    Scanner scanner("lammps-dump");
+    FA_CHECK(scanner.push(text, true, refs, err));
+    if (refs.size() == 1) {
+        FA_CHECK_THROWS(frame_text(text, refs[0], "extxyz"), FormatError);
+    }
+}
 
 FA_TEST_MAIN()

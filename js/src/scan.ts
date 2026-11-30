@@ -118,7 +118,9 @@ export class Scanner {
   #disposed = false;
 
   /**
-   * @param format the format name (`"lines-test"` is the test machine, in test builds).
+   * @param format the layout: `"lammps-dump"` (or `"dump"`), `"extxyz"`, `"xdatcar"` (or
+   *   `"vasp-xdatcar"`), or `"lines-test"` (the test machine, in test builds). The input must
+   *   be that layout by its content (see `sniff`).
    * @param options see ScanOptions.
    * @param cursor the bytes of a cursor from `cursor`: the scan resumes there,
    *   and the next push must start at its offset.
@@ -203,4 +205,49 @@ export class Scanner {
     }
     return this.#raw;
   }
+}
+
+/** The layouts sniffing names: LAMMPS dump, extended XYZ and XDATCAR. */
+export type Layout = "lammps-dump" | "extxyz" | "xdatcar";
+
+/**
+ * The layout of the input, from its first bytes (the spec's format by content). A
+ * Layout when decided; "undecided" when more bytes are needed (only without `final`);
+ * "none" when the input is not a multi-frame layout. A UTF-8 BOM is skipped.
+ * @throws FrameError when the native call fails.
+ */
+export function sniff(bytes: Uint8Array, final: boolean): Layout | "undecided" | "none" {
+  const mod = requireModule();
+  const layout = mod.sniff(bytes, final);
+  const message = mod.takeError();
+  if (message !== "") {
+    throw new FrameError(message, null);
+  }
+  return layout as Layout | "undecided" | "none";
+}
+
+/**
+ * The canonical text of one frame: each kept line as its content and one LF, the
+ * XDATCAR header first. `bytes` is the whole input (the ref's offsets are file
+ * offsets), `ref` a frame of a Scanner's push, and `format` its layout: "lammps-dump",
+ * "extxyz" or "xdatcar".
+ * @throws FrameError for a ref that is not of that layout, or that lies outside `bytes`.
+ */
+export function frameText(bytes: Uint8Array, ref: FrameRef, format: string): string {
+  const mod = requireModule();
+  const row = Float64Array.of(
+    ref.number,
+    ref.start,
+    ref.end,
+    ref.timestep ?? Number.NaN,
+    ref.header?.start ?? -1,
+    ref.header?.end ?? -1,
+    ref.firstLine,
+  );
+  const text = mod.frameText(bytes, row, format);
+  const message = mod.takeError();
+  if (message !== "") {
+    throw new FrameError(message, null);
+  }
+  return text;
 }

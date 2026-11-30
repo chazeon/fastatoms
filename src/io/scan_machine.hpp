@@ -19,7 +19,9 @@
 ///   - The unterminated last line of the final push (T1) is never a complete
 ///     line: it goes to tail(), which may only cut or, for the file's only frame,
 ///     complete a frame.
-///   - An error is recorded with Sink::fail, which returns Step::failed.
+///   - An error is recorded with Sink::fail, which returns Step::failed, or
+///     thrown as a ScanFault from inside a layout's machine (Scanner::push
+///     catches it and reports the same error).
 
 #include <cstddef>
 #include <cstdint>
@@ -43,6 +45,12 @@ struct Line {
     std::uint64_t end{0};
     std::uint64_t number{0};
     bool terminated{true};
+};
+
+/// A framing error thrown from inside a machine. Scanner::push catches it and
+/// reports `error`, so a layout can raise an error from deep in its state change.
+struct ScanFault {
+    ScanError error;
 };
 
 /// What a machine did with a line.
@@ -91,6 +99,9 @@ public:
         return true;
     }
 
+    /// The current line (the one seek() made current).
+    [[nodiscard]] Line current() const { return line(at_); }
+
     /// True in the final push: no bytes follow this one.
     [[nodiscard]] bool final() const noexcept { return final_; }
 
@@ -110,6 +121,9 @@ public:
         out_.push_back(ref);
         return Step::consumed;
     }
+
+    /// The error the last failed frame() or fail() recorded.
+    [[nodiscard]] const ScanError& error() const noexcept { return error_; }
 
     /// Records an error naming the frame being read (the next one to be
     /// completed), and returns Step::failed for the caller to return.
@@ -139,10 +153,10 @@ public:
     /// header comment); the machine must then have changed nothing.
     virtual Step line(const Line& line, Sink& sink) = 0;
 
-    /// Feeds the unterminated last line of the final push. It never completes,
-    /// opens or decides anything: it is a cut line. The default sets `cut`, which
-    /// drops the frame the line belongs to (droppedTail). A machine overrides this
-    /// to be exact about the frame: it may complete its open frame only when
+    /// Feeds the unterminated last line of the final push (T1). The default sets
+    /// `cut`, which drops the frame the line belongs to (droppedTail): the line
+    /// never completes, opens or decides anything. A machine overrides this to be
+    /// exact about the frame: it may complete a frame with the line only when
     /// sink.first_frame() (the file's only frame, T1), and then it emits it and
     /// `cut` stays false. Otherwise it leaves the frame open and sets `cut`.
     /// Never returns Step::held.
@@ -164,6 +178,14 @@ inline Step Machine::tail(const Line& /*line*/, Sink& /*sink*/, bool& cut) {
     cut = true;
     return Step::consumed;
 }
+
+/// The three multi-frame layouts (the spec's Row type). Each is a machine in
+/// src/io/scan_layouts.cpp.
+enum class Row : std::uint8_t { lammps_dump, extxyz, xdatcar };
+
+/// A new machine for a layout. It sniffs its input first and is a "no complete
+/// frame" machine for an input of another layout.
+[[nodiscard]] std::unique_ptr<Machine> make_row_machine(Row row);
 
 /// Format id stored in Cursor::format; 0 for an unknown format.
 [[nodiscard]] std::uint32_t format_id(std::string_view format);

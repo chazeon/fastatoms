@@ -19,25 +19,25 @@ from fastatoms import FrameError, scan
 
 
 def _cursor_offset(cursor: bytes) -> int:
-    # Little endian: version, format, state, flags (u32), then frames, offset, line (u64).
+    # Little endian: version, format, state, flags (u32), then frames, offset, line, and the scratch count (u64).
     (offset,) = struct.unpack_from("<Q", cursor, 24)
     return int(offset)
 
 
 def _cursor(
     *,
-    version: int = 1,
+    version: int = 2,
     format: int = 1,
     state: int = 0,
     flags: int = 0,
     frames: int = 0,
     offset: int = 0,
     line: int = 1,
-    scratch: tuple[int, int, int, int] = (0, 0, 0, 0),
+    scratch: tuple[int, ...] = (0, 0, 0, 0),
 ) -> bytes:
-    """A cursor of 72 bytes with the given fields, in the io::scan::Cursor layout."""
-    head = struct.pack("<IIIIQQQ", version, format, state, flags, frames, offset, line)
-    return head + struct.pack("<4Q", *scratch)
+    """A cursor with the given fields, in the io::scan::Cursor layout: 48 bytes, then 8 per scratch word."""
+    head = struct.pack("<IIIIQQQQ", version, format, state, flags, frames, offset, line, len(scratch))
+    return head + struct.pack(f"<{len(scratch)}Q", *scratch)
 
 
 def _run(chunks: list[bytes]) -> np.ndarray:
@@ -103,7 +103,7 @@ def test_resume_from_serialised_cursor_after_any_prefix() -> None:
             first = scan.Scanner("lines-test")
             head = first.push(data[:prefix], False)
             cursor = first.cursor
-            assert len(cursor) == 72
+            assert len(cursor) == 48 + 8 * 4
             resumed = scan.Scanner("lines-test", cursor)
             tail = resumed.push(data[_cursor_offset(cursor) :], True)
             assert _same(np.concatenate([head, tail]), whole), (data, prefix)
@@ -160,7 +160,7 @@ def test_unknown_format_and_bad_cursors_are_frame_errors_naming_no_frame() -> No
         scan.Scanner("no-such-format")
     assert cast(Any, unknown.value).frame is None
     with pytest.raises(FrameError) as newer:
-        scan.Scanner("lines-test", b"\x02" + bytes(71))  # version 2
+        scan.Scanner("lines-test", b"\x03" + bytes(71))  # version 3
     assert cast(Any, newer.value).frame is None
     with pytest.raises(FrameError) as short:
         scan.Scanner("lines-test", b"short")
@@ -249,3 +249,29 @@ def test_top_level_exports_match_the_submodule() -> None:
     assert fastatoms.scan is scan
     assert fastatoms.FrameError is FrameError
     assert issubclass(FrameError, ValueError)
+
+
+def test_sniff_names_the_layout_from_the_first_bytes() -> None:
+    assert scan.sniff(b"ITEM: TIMESTEP\n0\n", True) == "lammps-dump"
+    assert scan.sniff(b"\xef\xbb\xbfITEM: TIMESTEP\n0\n", True) == "lammps-dump"
+    assert scan.sniff(b"  \n\t\n", True) == "none"
+    assert scan.sniff(b"", True) == "none"
+    assert scan.sniff(b"1\nc\n", False) == "undecided"
+
+
+def test_format_aliases_name_the_same_layouts() -> None:
+    assert scan.Scanner("dump").cursor[4:8] == scan.Scanner("lammps-dump").cursor[4:8]
+    assert scan.Scanner("vasp-xdatcar").cursor[4:8] == scan.Scanner("xdatcar").cursor[4:8]
+
+
+def test_frame_text_is_the_canonical_text_of_a_dump_frame() -> None:
+    text = b"ITEM: TIMESTEP\n4\nITEM: NUMBER OF ATOMS\n1\nITEM: BOX BOUNDS pp pp pp\n0 4\n0 4\n0 4\nITEM: ATOMS id x y z\n1 0 0 0\n"
+    (row,) = scan.Scanner("lammps-dump").push(text, True)
+    assert scan.frame_text(text, row, "lammps-dump") == text.decode()
+
+
+def test_frame_text_refuses_a_ref_of_another_layout() -> None:
+    text = b"ITEM: TIMESTEP\n4\nITEM: NUMBER OF ATOMS\n1\nITEM: BOX BOUNDS pp pp pp\n0 4\n0 4\n0 4\nITEM: ATOMS id x y z\n1 0 0 0\n"
+    (row,) = scan.Scanner("lammps-dump").push(text, True)
+    with pytest.raises(FrameError):
+        scan.frame_text(text, row, "extxyz")

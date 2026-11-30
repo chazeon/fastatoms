@@ -55,7 +55,7 @@ std::uint64_t get_u64(std::string_view in, std::size_t at) {
 
 std::string Cursor::to_bytes() const {
     std::string out;
-    out.reserve(kBytes);
+    out.reserve(kHeaderBytes + 8 * scratch.size());
     put_u32(out, version);
     put_u32(out, format);
     put_u32(out, state);
@@ -63,6 +63,7 @@ std::string Cursor::to_bytes() const {
     put_u64(out, frames);
     put_u64(out, offset);
     put_u64(out, line);
+    put_u64(out, scratch.size());
     for (const std::uint64_t s : scratch) {
         put_u64(out, s);
     }
@@ -70,15 +71,23 @@ std::string Cursor::to_bytes() const {
 }
 
 bool Cursor::from_bytes(std::string_view bytes, Cursor& out, ScanError& err) {
-    if (bytes.size() != kBytes) {
-        err = ScanError{0, "cursor is " + std::to_string(bytes.size()) + " bytes, expected " +
-                               std::to_string(kBytes)};
+    if (bytes.size() < kHeaderBytes) {
+        err = ScanError{0, "cursor is " + std::to_string(bytes.size()) + " bytes, shorter than its " +
+                               std::to_string(kHeaderBytes) + "-byte header"};
         return false;
     }
     const std::uint32_t ver = get_u32(bytes, 0);
     if (ver != kVersion) {
         err = ScanError{0, "cursor version " + std::to_string(ver) +
                                " is not supported (expected " + std::to_string(kVersion) + ")"};
+        return false;
+    }
+    const std::size_t words_bytes = bytes.size() - kHeaderBytes;
+    const std::uint64_t words = get_u64(bytes, 40);
+    if (words_bytes % 8 != 0 || words != words_bytes / 8) {
+        err = ScanError{0, "cursor is " + std::to_string(bytes.size()) +
+                               " bytes, which does not hold the " + std::to_string(words) +
+                               " scratch words it names"};
         return false;
     }
     Cursor c;
@@ -89,8 +98,9 @@ bool Cursor::from_bytes(std::string_view bytes, Cursor& out, ScanError& err) {
     c.frames = get_u64(bytes, 16);
     c.offset = get_u64(bytes, 24);
     c.line = get_u64(bytes, 32);
+    c.scratch.resize(static_cast<std::size_t>(words));
     for (std::size_t k = 0; k < c.scratch.size(); ++k) {
-        c.scratch[k] = get_u64(bytes, 40 + 8 * k);
+        c.scratch[k] = get_u64(bytes, kHeaderBytes + 8 * k);
     }
     out = c;
     return true;
@@ -160,8 +170,8 @@ public:
 
     void save(Cursor& cursor) const override {
         cursor.state = open_ ? 1 : 0;
-        cursor.scratch = open_ ? std::array<std::uint64_t, 4>{start_, first_line_, 0, 0}
-                               : std::array<std::uint64_t, 4>{};
+        cursor.scratch = open_ ? std::vector<std::uint64_t>{start_, first_line_, 0, 0}
+                               : std::vector<std::uint64_t>{0, 0, 0, 0};
     }
 
     void load(const Cursor& cursor) override {
@@ -171,8 +181,11 @@ public:
         if (cursor.state > 1) {
             reject("the state is neither 0 nor 1");
         }
+        if (cursor.scratch.size() != 4) {
+            reject("the scratch is not four words");
+        }
         if (cursor.state == 0) {
-            if (cursor.scratch != std::array<std::uint64_t, 4>{}) {
+            if (cursor.scratch != std::vector<std::uint64_t>{0, 0, 0, 0}) {
                 reject("a closed frame has scratch values");
             }
             open_ = false;
@@ -216,21 +229,37 @@ private:
 }  // namespace
 #endif  // FASTATOMS_SCAN_TEST_FORMAT
 
+// The ids of the layouts are the Row values plus this offset (1 is the test machine).
+constexpr std::uint32_t kLayoutIdBase = 2;
+
 std::uint32_t format_id([[maybe_unused]] std::string_view format) {
 #ifdef FASTATOMS_SCAN_TEST_FORMAT
     if (format == "lines-test") {
         return kLinesTestId;
     }
 #endif
+    if (format == "lammps-dump" || format == "dump") {
+        return kLayoutIdBase + static_cast<std::uint32_t>(Row::lammps_dump);
+    }
+    if (format == "extxyz") {
+        return kLayoutIdBase + static_cast<std::uint32_t>(Row::extxyz);
+    }
+    if (format == "xdatcar" || format == "vasp-xdatcar") {
+        return kLayoutIdBase + static_cast<std::uint32_t>(Row::xdatcar);
+    }
     return 0;
 }
 
-std::unique_ptr<Machine> make_machine([[maybe_unused]] std::string_view format) {
+std::unique_ptr<Machine> make_machine(std::string_view format) {
+    const std::uint32_t id = format_id(format);
 #ifdef FASTATOMS_SCAN_TEST_FORMAT
-    if (format == "lines-test") {
+    if (id == kLinesTestId) {
         return std::make_unique<LinesTest>();
     }
 #endif
+    if (id >= kLayoutIdBase) {
+        return make_row_machine(static_cast<Row>(id - kLayoutIdBase));
+    }
     return nullptr;
 }
 
@@ -248,6 +277,7 @@ Scanner::Scanner(std::string_view format, const Cursor* resume)
     const std::uint32_t id = detail::format_id(format);
     cursor_.format = id;
     if (resume == nullptr) {
+        machine_->save(cursor_);  // the start state, as the machine writes it
         return;
     }
     // The cursor is untrusted: every field is checked before it is used.
@@ -352,50 +382,54 @@ bool Scanner::advance(std::string_view bytes, bool final, std::vector<FrameRef>&
     // Only the final push can end on an unterminated line (T1); it is fed to tail().
     const std::size_t terminated = lines.unterminated_last() ? count - 1 : count;
 
-    // Lines are decided in order. A held line stops the push: it and the lines
-    // after it are fed again, from the cursor's offset, in the next push.
-    std::size_t done = 0;
-    for (; done < terminated; ++done) {
-        sink.seek(done);
-        const detail::Step step = machine_->line(sink.line(done), sink);
-        if (step == detail::Step::failed) {
-            return false;
-        }
-        if (step == detail::Step::held) {
-            if (final) {
-                sink.fail("scan: internal: a machine held a line of the final push");
+    try {
+        // Lines are decided in order. A held line stops the push: it and the lines
+        // after it are fed again, from the cursor's offset, in the next push.
+        std::size_t done = 0;
+        for (; done < terminated; ++done) {
+            sink.seek(done);
+            const detail::Step step = machine_->line(sink.line(done), sink);
+            if (step == detail::Step::failed) {
                 return false;
             }
-            break;
+            if (step == detail::Step::held) {
+                if (final) {
+                    sink.fail("scan: internal: a machine held a line of the final push");                    return false;
+                }
+                break;
+            }
         }
-    }
-    bool cut = false;
-    if (done == terminated && lines.unterminated_last()) {
-        sink.seek(done);
-        if (machine_->tail(sink.line(done), sink, cut) == detail::Step::failed) {
-            return false;
+        bool cut = false;
+        if (done == terminated && lines.unterminated_last()) {
+            sink.seek(done);
+            if (machine_->tail(sink.line(done), sink, cut) == detail::Step::failed) {
+                return false;
+            }
+            ++done;
         }
-        ++done;
-    }
 
-    cursor_.line += done;
-    cursor_.offset = done < count ? base + lines.begin(done) : base + lines.consumed();
-    if (final) {
-        bool dropped_tail = false;
-        if (machine_->finish(sink, dropped_tail) == detail::Step::failed) {
-            return false;
+        cursor_.line += done;
+        cursor_.offset = done < count ? base + lines.begin(done) : base + lines.consumed();
+        if (final) {
+            bool dropped_tail = false;
+            if (machine_->finish(sink, dropped_tail) == detail::Step::failed) {
+                return false;
+            }
+            if (cursor_.frames == 0) {
+                err = ScanError{0, "no complete frame"};
+                return false;
+            }
+            if (dropped_tail || cut) {
+                cursor_.flags |= Cursor::kDroppedTail;
+            }
+            cursor_.flags |= Cursor::kFinished;
         }
-        if (cursor_.frames == 0) {
-            err = ScanError{0, "scan: no complete frame in the input"};
-            return false;
-        }
-        if (dropped_tail || cut) {
-            cursor_.flags |= Cursor::kDroppedTail;
-        }
-        cursor_.flags |= Cursor::kFinished;
+        machine_->save(cursor_);
+        return true;
+    } catch (const detail::ScanFault& fault) {
+        err = fault.error;
+        return false;
     }
-    machine_->save(cursor_);
-    return true;
 }
 
 ScanEnd Scanner::end() const {

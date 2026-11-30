@@ -1165,6 +1165,40 @@ private:
     InputBuffer input_;
 };
 
+/// The layout of the input from its first bytes (io::scan::sniff): "lammps-dump",
+/// "extxyz", "xdatcar", "undecided" or "none".
+std::string sniff_js(const val& bytes, bool final) {
+    return guarded([&] {
+        const std::string text = bytes_in(bytes);
+        return std::string(fa::io::scan::sniff(text, final));
+    });
+}
+
+/// The canonical text of one frame (io::scan::frame_text). `ref` is seven numbers, as
+/// a push gives them (see JsScanner::push_view).
+std::string frame_text_js(const val& bytes, const val& ref, const std::string& format) {
+    return guarded([&] {
+        const std::string text = bytes_in(bytes);
+        const std::vector<double> row = doubles_from(ref);
+        if (row.size() != 7) {
+            throw std::invalid_argument("scan: frame_text: a ref is seven numbers");
+        }
+        fa::io::scan::FrameRef r;
+        r.number = static_cast<std::uint32_t>(row[0]);
+        r.span = fa::io::scan::Span{static_cast<std::uint64_t>(row[1]), static_cast<std::uint64_t>(row[2])};
+        if (!std::isnan(row[3])) {
+            r.has_timestep = true;
+            r.timestep = static_cast<std::int64_t>(row[3]);
+        }
+        if (row[4] >= 0) {
+            r.has_header = true;
+            r.header = fa::io::scan::Span{static_cast<std::uint64_t>(row[4]), static_cast<std::uint64_t>(row[5])};
+        }
+        r.first_line = static_cast<std::uint64_t>(row[6]);
+        return fa::io::scan::frame_text(text, r, format);
+    });
+}
+
 }  // namespace
 
 EMSCRIPTEN_BINDINGS(fastatoms) {
@@ -1208,6 +1242,8 @@ EMSCRIPTEN_BINDINGS(fastatoms) {
         .function("pushBytes", &JsScanner::push_bytes)
         .function("end", &JsScanner::end)
         .function("getCursor", &JsScanner::get_cursor);
+    function("sniff", &sniff_js);
+    function("frameText", &frame_text_js);
     function("fromArrays", &from_arrays_js);
 #ifdef FASTATOMS_WITH_NEIGHBORS
     function("neighborList", &neighbor_list_js);

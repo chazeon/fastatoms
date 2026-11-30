@@ -62,6 +62,10 @@ export interface RawModule {
     format: string,
     cursor: Uint8Array | null,
   ) => RawScanner;
+  /** The layout of the input from its first bytes. Records an error on failure. */
+  sniff(bytes: Uint8Array, final: boolean): string;
+  /** The canonical text of one frame: `ref` is seven numbers, as a scanner push gives them. */
+  frameText(bytes: Uint8Array, ref: Float64Array, format: string): string;
   fromArrays(
     numbersOrSymbols: ArrayLike<number> | ArrayLike<string>,
     positions: ArrayLike<number>,

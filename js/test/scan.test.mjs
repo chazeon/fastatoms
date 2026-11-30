@@ -5,7 +5,7 @@
 // line `---`; the build must be a test build (build-wasm.sh --test).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { FrameError, init, Scanner } from "../dist/index.js";
+import { FrameError, frameText, init, Scanner, sniff } from "../dist/index.js";
 import { requireModule } from "../dist/module.js";
 
 await init();
@@ -324,4 +324,17 @@ test("a large push gives the same refs as the same bytes in two pushes", () => {
   const whole = run([data]);
   assert.equal(whole.length, 20000);
   assert.deepEqual(run(split(data, [data.length >> 1])), whole);
+});
+
+test("sniff names the layout from the first bytes", () => {
+  assert.equal(sniff(bytes("ITEM: TIMESTEP\n0\n"), true), "lammps-dump");
+  assert.equal(sniff(bytes("  \n\t\n"), true), "none");
+  assert.equal(sniff(bytes("1\nc\n"), false), "undecided");
+});
+
+test("frameText gives the canonical text of a dump frame", () => {
+  const text = "ITEM: TIMESTEP\n4\nITEM: NUMBER OF ATOMS\n1\nITEM: BOX BOUNDS pp pp pp\n0 4\n0 4\n0 4\nITEM: ATOMS id x y z\n1 0 0 0\n";
+  const data = bytes(text);
+  const [ref] = new Scanner("lammps-dump").push(data, true);
+  assert.equal(frameText(data, ref, "lammps-dump"), text);
 });

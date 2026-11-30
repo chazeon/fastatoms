@@ -2,7 +2,8 @@
 
 Where the fixtures are: $FASTATOMS_SCAN_FIXTURES names the reader-contract folder itself;
 without it, $FASTATOMS_GEMMY_DIR/tests/fixtures/reader-contract is used. With neither set,
-or when the folder is missing, every case is skipped.
+or when the folder is missing, every case is skipped. The C++ runner (tests/core/
+test_scan_fixtures.cpp) reads the same folder and checks the same things.
 
 Each case is a folder with one input file, expected.json (the reader-level contract, not
 read here) and scan.expect.json (the scanner level; SCAN-FORMAT.md sits beside the cases).
@@ -18,17 +19,16 @@ scan.expect.json has one of two shapes:
 - frames: the complete frames in file order, numbered 1..n. start and end are byte offsets
   (end exclusive, a BOM counted). timestep is the dump's TIMESTEP, or null for extended XYZ and
   XDATCAR.
-- canonical: the canonical frame text. It is not compared here: it needs the frame text function,
-  which the format's machine adds. Until then this runner checks the refs, not the text.
+- canonical: the canonical frame text, as fastatoms.scan.frame_text gives it for the frame's ref.
 - droppedTail: Scanner.end()["dropped_tail"] after the final push.
 - error.frame: the frame the error names, or null (the FrameError's frame is None).
   error.text: equal to str(FrameError), the message without a name.
 
 The input is the one file that is neither expected.json, scan.expect.json nor README.md. The
-format is not in the fixture: it is read from the input's name (XDATCAR, *.dump, *.xyz, *.extxyz),
-or from its content (a first non-blank line starting ITEM:). The registered scanner names are
-"dump", "extxyz" and "xdatcar". A format that is not registered yet is skipped, with its
-reason in the report: today only the test machine "lines-test" is registered.
+format is not in the fixture: it is read from the input's content by scan.sniff, as the spec's
+driver does. A "none" input runs as extxyz, which has the same no-frame error. A format that is
+not registered yet is skipped, with its
+reason in the report.
 
 Each case that runs is checked as one push with final set, then with random splits into two to
 four pushes, byte by byte for short inputs, and with a resume from the saved cursor after a random
@@ -54,11 +54,13 @@ import pytest
 from fastatoms import FrameError, scan
 
 _NOT_INPUT = {"expected.json", "scan.expect.json", "README.md"}
-_DUMP_FORMAT = "dump"
+_DUMP_FORMAT = "lammps-dump"
 _EXTXYZ_FORMAT = "extxyz"
 _XDATCAR_FORMAT = "xdatcar"
+_LAYOUTS = (_DUMP_FORMAT, _EXTXYZ_FORMAT, _XDATCAR_FORMAT)
 
-Ref = tuple[int, int, int, int | None]
+# A ref is one row of a push: number, start, end, timestep, header start, header end, first line.
+Ref = tuple[int, int, int, int | None, int | None, int | None, int]
 
 
 def _fixture_root() -> Path | None:
@@ -97,31 +99,18 @@ def _input_of(case: Path) -> Path | None:
     return inputs[0] if len(inputs) == 1 else None
 
 
-def _format_of(path: Path) -> str | None:
-    name = path.name.upper()
-    if name.startswith("XDATCAR"):
-        return _XDATCAR_FORMAT
-    suffix = path.suffix.lower()
-    if suffix == ".dump":
-        return _DUMP_FORMAT
-    if suffix in (".xyz", ".extxyz"):
-        return _EXTXYZ_FORMAT
-    # By content: the first non-blank line is an ITEM: line (a dump under any name).
-    head = path.read_bytes()[:4096].removeprefix(b"\xef\xbb\xbf")
-    for line in head.splitlines():
-        if line.strip():
-            return _DUMP_FORMAT if line.strip().startswith(b"ITEM:") else None
-    return None
-
-
 def _classify(case: Path) -> tuple[str | None, str | None]:
-    """(format, None) for a case that can run, or (None, the reason it is skipped)."""
+    """(format, None) for a case that can run, or (None, the reason it is skipped).
+
+    The layout is read from the input's content by scan.sniff. A "none" input runs as extxyz:
+    no layout gives it a frame, so the scanner's no-frame error is what the case expects.
+    """
     path = _input_of(case)
     if path is None:
         return None, "the case folder has no single input file"
-    format = _format_of(path)
-    if format is None:
-        return None, "the input's format is not recognised"
+    format = scan.sniff(path.read_bytes(), True)
+    if format == "none":
+        format = _EXTXYZ_FORMAT
     if not _registered(format):
         return None, f"format {format!r} is not registered yet"
     return format, None
@@ -135,8 +124,25 @@ class _Outcome:
 
 
 def _ref(row: Any) -> Ref:
-    timestep = float(row[3])
-    return (int(row[0]), int(row[1]), int(row[2]), None if math.isnan(timestep) else int(timestep))
+    values = [float(v) for v in row]
+    timestep = None if math.isnan(values[3]) else int(values[3])
+    header = (None, None) if values[4] < 0 else (int(values[4]), int(values[5]))
+    return (int(values[0]), int(values[1]), int(values[2]), timestep, *header, int(values[6]))
+
+
+def _row_of(ref: Ref) -> list[float]:
+    """The push row a ref came from (the floats frame_text takes)."""
+    number, start, end, timestep, h_start, h_end, first = ref
+    nan = math.nan
+    return [
+        float(number),
+        float(start),
+        float(end),
+        nan if timestep is None else float(timestep),
+        -1.0 if h_start is None else float(h_start),
+        -1.0 if h_end is None else float(h_end),
+        float(first),
+    ]
 
 
 def _error_of(exc: FrameError) -> _Outcome:
@@ -198,7 +204,11 @@ def _check(case: Path, format: str) -> None:
     else:
         assert whole.error is None, (case.name, whole.error)
         frames = [(f["number"], f["start"], f["end"], f["timestep"]) for f in expect["frames"]]
-        assert whole.refs == frames, case.name
+        assert [ref[:4] for ref in whole.refs] == frames, case.name
+        if format in _LAYOUTS:
+            for ref, f in zip(whole.refs, expect["frames"], strict=True):
+                text = scan.frame_text(data, _row_of(ref), format)
+                assert text == f["canonical"], (case.name, f["number"])
         assert whole.dropped == expect["droppedTail"], case.name
 
     rng = random.Random(zlib.crc32(case.name.encode()))

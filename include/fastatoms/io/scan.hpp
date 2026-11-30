@@ -7,8 +7,15 @@
 ///
 /// The scanner owns the plumbing only: the types, the resumable push, the
 /// cursor and the line splitting. Each format is a Machine (see the internal
-/// header src/io/scan_machine.hpp) fed whole lines. The machines that find
-/// LAMMPS dump, extended XYZ and XDATCAR frames are not in this file yet.
+/// header src/io/scan_machine.hpp) fed whole lines. The machines for the three
+/// multi-frame layouts (LAMMPS dump, extended XYZ, XDATCAR) are in
+/// src/io/scan_layouts.cpp; sniff() and frame_text() are there too.
+///
+/// Format names: "lammps-dump" (alias "dump"), "extxyz" and "xdatcar" (alias
+/// "vasp-xdatcar"), the names of the spec's Row type. A named scanner reads the
+/// input as that layout only: it sniffs the input by its content, as the spec's
+/// driver does, and an input that sniffs as another layout (or as none) has no
+/// complete frame.
 ///
 /// Contract:
 ///   - Offsets are file offsets: byte 0 is the first byte of the input, a
@@ -30,6 +37,8 @@
 ///   - The refs of any split of the input equal the refs of one push of the
 ///     whole input, and a scanner restored from a serialised cursor gives the
 ///     same refs as the unbroken run.
+///   - A dump, extended XYZ or XDATCAR frame's text is its canonical text
+///     (frame_text); the refs carry the header of an XDATCAR frame (see FrameRef).
 ///   - An error stops the scanner for good. The refs a failing push emitted
 ///     before the error are still appended to `out`, but the cursor is rolled
 ///     back to where that push started, so the caller must discard those refs
@@ -38,7 +47,6 @@
 ///     scanner reports after an error carries Cursor::kFailed; a scanner resumed
 ///     from it re-runs the bytes it is given and must hit the same error again.
 
-#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -63,7 +71,10 @@ struct FrameRef {
     Span span{};                 ///< first byte of the first line .. after the last terminator
     std::int64_t timestep{0};    ///< the dump's TIMESTEP, when has_timestep
     bool has_timestep{false};
-    Span header{};               ///< xdatcar: the header that governs the frame, when has_header
+    /// XDATCAR: the header that governs the frame, from its title line through
+    /// its counts (or species) line, terminator included. For a variable-cell
+    /// frame it lies inside the span, at its start.
+    Span header{};
     bool has_header{false};
     std::uint64_t first_line{0}; ///< 1-based line number of the span's first line
 
@@ -87,12 +98,13 @@ struct ScanEnd {
 };
 
 /// Where a scanner stands, as plain data. Everything it holds is an integer,
-/// so it serialises to a fixed byte layout. A cursor is untrusted input: the
-/// Scanner constructor validates it.
+/// so it serialises to a byte layout. A cursor is untrusted input: the Scanner
+/// constructor validates it.
 struct Cursor {
-    static constexpr std::uint32_t kVersion = 1;
-    /// Size of to_bytes(): 4 x u32, 3 x u64, 4 x u64 of machine scratch.
-    static constexpr std::size_t kBytes = 72;
+    static constexpr std::uint32_t kVersion = 2;
+    /// Size of the fixed part of to_bytes(): 4 x u32, 3 x u64, then the count of
+    /// scratch words (u64). Each scratch word adds 8 bytes after it.
+    static constexpr std::size_t kHeaderBytes = 48;
     /// flags: the final push has been made.
     static constexpr std::uint32_t kFinished = 1;
     /// flags: an error stopped the scanner; this is the position before the failing push.
@@ -105,20 +117,21 @@ struct Cursor {
     std::uint32_t format{0};  ///< format id, see scan.cpp; 0 = none
     std::uint32_t state{0};   ///< the machine's state
     std::uint32_t flags{0};   ///< kFinished, kFailed, kDroppedTail
-    std::uint64_t frames{0};  ///< frames emitted so far, cut ones included
+    std::uint64_t frames{0};  ///< frames emitted so far
     std::uint64_t offset{0};  ///< first byte not yet consumed
     std::uint64_t line{1};    ///< 1-based number of the line at `offset`
-    std::array<std::uint64_t, 4> scratch{};  ///< the machine's integers
+    /// The machine's integers: an open frame, its counters, a header in force.
+    std::vector<std::uint64_t> scratch;
 
     bool operator==(const Cursor&) const = default;
 
-    /// Little-endian, kBytes long: version, format, state, flags (u32 each),
-    /// frames, offset, line (u64 each), then scratch[0..3] (u64 each).
+    /// Little-endian: version, format, state, flags (u32 each), frames, offset,
+    /// line, the scratch count (u64 each), then the scratch words (u64 each).
     [[nodiscard]] std::string to_bytes() const;
 
-    /// Reads to_bytes() output into `out`. False, with `err` set, when the size
-    /// or the version is wrong; `out` is then untouched. The fields are not
-    /// checked here: the Scanner constructor validates them.
+    /// Reads to_bytes() output into `out`. False, with `err` set, when the size,
+    /// the scratch count or the version is wrong; `out` is then untouched. The
+    /// fields are not checked here: the Scanner constructor validates them.
     [[nodiscard]] static bool from_bytes(std::string_view bytes, Cursor& out, ScanError& err);
 };
 
@@ -162,6 +175,20 @@ private:
     bool has_error_{false};  ///< error_ is this scanner's own error, and push repeats it
     ScanError error_;
 };
+
+/// The layout of the input, from its first bytes (the spec's "Format by
+/// content"): "lammps-dump", "extxyz" or "xdatcar" when decided; "none" when the
+/// input is not a multi-frame layout; "undecided" when more bytes are needed
+/// (only without `final`). A BOM is skipped.
+[[nodiscard]] std::string_view sniff(std::string_view bytes, bool final);
+
+/// The canonical text of one frame (the spec's FrameTextOf): each kept line as
+/// its content and one LF, UTF-8 decoded with U+FFFD for invalid bytes. `bytes`
+/// is the whole input (the ref's offsets are file offsets) and `format` the
+/// layout name of the frame ("lammps-dump", "extxyz" or "xdatcar", or an alias).
+/// \throws FormatError for an unknown format, or a ref that is not of that layout
+///         or lies outside `bytes`.
+[[nodiscard]] std::string frame_text(std::string_view bytes, const FrameRef& ref, std::string_view format);
 
 /// A Scanner that holds the bytes it has not consumed, so the caller pushes the
 /// bytes that come next, not the ones from cursor().offset. A resumed Stream
