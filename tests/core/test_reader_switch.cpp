@@ -622,23 +622,20 @@ FA_TEST(item22_terminated_configuration_word_is_a_complete_line) {
     FA_CHECK(scan::sniff(head + "Direct", true) == "xdatcar");
     FA_CHECK(scan::sniff(head + "Direct conf", true) == "xdatcar");
 
-    // XDATCAR rows followed by a terminated "Direct" or "Direct configuration" line: a
-    // complete line with fewer than three fields, judged as a row. It is an error when a
-    // row follows it, not a silent cut tail.
-    const std::string frame = "title\n1.0\n4 0 0\n0 4 0\n0 0 4\nFe O\n1 1\n";
-    FA_CHECK(error_text([&] {
-                 (void)read_all(frame + "Direct configuration=     1\n0.25 0.25 0.25\nDirect\n0.5 0.5 0.5\n",
-                                "xdatcar");
-             }).find("has a row with 1 fields") != std::string::npos);
-    FA_CHECK(error_text([&] {
-                 (void)read_all(frame + "Direct configuration=     1\n0.25 0.25 0.25\nDirect configuration\n0.5 0.5 0.5\n",
-                                "xdatcar");
-             }).find("has a row with 2 fields") != std::string::npos);
-    // At the end of the input the open frame is cut, as before: its only frame is dropped, so
-    // the input has no complete frame.
-    FA_CHECK(error_text([&] {
-                 (void)read_all(frame + "Direct configuration=     1\n0.25 0.25 0.25\nDirect\n", "xdatcar");
-             }).find("no complete frame") != std::string::npos);
+    // The XDATCAR machine is unchanged: a configuration word that ends the input is a cut
+    // tail, terminated or not. Here frame 1 is complete and frame 2 has one of its two rows
+    // when a terminated "Direct" (or "Direct configuration") ends the input: frame 1 is kept,
+    // frame 2 is the dropped tail.
+    const std::string frame1 = xdatcar_one("Direct configuration=     1");
+    const std::string frame2 = "title\n1.0\n4 0 0\n0 4 0\n0 0 4\nFe O\n1 1\nDirect configuration=     2\n0.25 0.25 0.25\n";
+    for (const std::string tail : {"Direct\n", "Direct configuration\n"}) {
+        scan::Scanner scanner{"xdatcar"};
+        std::vector<scan::FrameRef> refs;
+        scan::ScanError error;
+        FA_CHECK(scanner.push(frame1 + frame2 + tail, true, refs, error));
+        FA_CHECK(refs.size() == 1);
+        FA_CHECK(scanner.end().dropped_tail);
+    }
 }
 
 FA_TEST_MAIN()

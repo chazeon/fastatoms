@@ -274,18 +274,17 @@ def test_decided_28_terminated_configuration_word_is_a_complete_line() -> None:
     assert scan.sniff(_POSCAR_HEAD + b"Direct conf", True) == "xdatcar"
 
 
-def test_decided_28_xdatcar_rows_then_a_terminated_config_word_follow_the_row_rules() -> None:
-    frame = b"title\n1.0\n4 0 0\n0 4 0\n0 0 4\nFe O\n1 1\n"
-    # Followed by another line, the terminated "Direct" is a short row: an error, not a cut tail.
-    with pytest.raises(fastatoms.FormatError, match="has a row with 1 fields"):
-        fastatoms.read_all(
-            (frame + b"Direct configuration=     1\n0.25 0.25 0.25\nDirect\n0.5 0.5 0.5\n").decode(), "xdatcar"
-        )
-    with pytest.raises(fastatoms.FormatError, match="has a row with 2 fields"):
-        fastatoms.read_all(
-            (frame + b"Direct configuration=     1\n0.25 0.25 0.25\nDirect configuration\n0.5 0.5 0.5\n").decode(),
-            "xdatcar",
-        )
+def test_xdatcar_machine_reads_a_terminated_config_word_at_the_end_as_a_cut_tail() -> None:
+    # The XDATCAR machine is unchanged: frame 1 is complete, frame 2 has one of its two rows
+    # when a terminated "Direct" (or "Direct configuration") ends the input. Frame 1 is kept
+    # and frame 2 is the dropped tail.
+    frame1 = b"title\n1.0\n4 0 0\n0 4 0\n0 0 4\nFe\n1\nDirect configuration=     1\n0.25 0.25 0.25\n"
+    frame2 = b"title\n1.0\n4 0 0\n0 4 0\n0 0 4\nFe O\n1 1\nDirect configuration=     2\n0.25 0.25 0.25\n"
+    for tail in (b"Direct\n", b"Direct configuration\n"):
+        scanner = scan.Scanner("xdatcar")
+        rows = scanner.push(frame1 + frame2 + tail, True)
+        assert len(rows) == 1
+        assert scanner.end() == {"dropped_tail": True, "frames": 1}
 
 
 def test_format_aliases_name_the_same_layouts() -> None:

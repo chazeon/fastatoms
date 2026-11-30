@@ -285,10 +285,8 @@ bool configuration_prefix(const Line& ln) noexcept {
     return is_prefix_of(t, kDirect) || is_prefix_of(t, kCartesian);
 }
 
-// Decided 28: a complete (terminated) line is never a configuration-line prefix. Only an
-// unterminated last line can be cut short, so a terminated bare "Direct" is a complete line.
 bool may_be_configuration(const Line& ln) noexcept {
-    return configuration_line(ln) || (!ln.terminated && configuration_prefix(ln));
+    return configuration_line(ln) || configuration_prefix(ln);
 }
 
 // ---------------------------------------------------------------------------
@@ -536,10 +534,16 @@ bool lattice_prefix(const Line& ln) {
     return true;
 }
 
-/// A configuration line cut by the end of the input (the window's last line). Decided 28:
-/// only an unterminated line is cut, so a complete line that is a configuration word is `no`.
-HeaderMatch::Kind config_cut(const Window& w, std::size_t at, bool at_end) noexcept {
-    return at_end && at + 1 == w.size && !w[at].terminated && configuration_prefix(w[at])
+/// Who asks a header question. The XDATCAR machine (its own sniffing included) reads
+/// a configuration word at the end of the input as a cut tail, terminated or not
+/// (Decided 25). The public sniff() reads it as a cut prefix only when the line is
+/// unterminated (Decided 28): a complete "Direct" line is no XDATCAR evidence.
+enum class Reader : std::uint8_t { scanner, sniff };
+
+/// A configuration line cut by the end of the input (the window's last line).
+HeaderMatch::Kind config_cut(const Window& w, std::size_t at, bool at_end, Reader reader) noexcept {
+    const bool cut_line = reader == Reader::scanner || !w[at].terminated;
+    return at_end && at + 1 == w.size && cut_line && configuration_prefix(w[at])
                ? HeaderMatch::Kind::prefix
                : HeaderMatch::Kind::no;
 }
@@ -550,13 +554,13 @@ HeaderMatch prefix_match() {
     return m;
 }
 
-HeaderMatch vasp4_at(const Window& w, bool at_end) {
+HeaderMatch vasp4_at(const Window& w, bool at_end, Reader reader) {
     if (w.size <= 6) {
         return prefix_match();
     }
     HeaderMatch m;
     if (!configuration_line(w[6])) {
-        m.kind = config_cut(w, 6, at_end);
+        m.kind = config_cut(w, 6, at_end, reader);
         return m;
     }
     m.kind = HeaderMatch::Kind::yes;
@@ -566,7 +570,7 @@ HeaderMatch vasp4_at(const Window& w, bool at_end) {
     return m;
 }
 
-HeaderMatch vasp5_at(const Window& w, bool at_end) {
+HeaderMatch vasp5_at(const Window& w, bool at_end, Reader reader) {
     if (w.size <= 6) {
         return prefix_match();
     }
@@ -581,7 +585,7 @@ HeaderMatch vasp5_at(const Window& w, bool at_end) {
         return prefix_match();
     }
     if (!configuration_line(w[7])) {
-        m.kind = config_cut(w, 7, at_end);
+        m.kind = config_cut(w, 7, at_end, reader);
         return m;
     }
     m.kind = HeaderMatch::Kind::yes;
@@ -593,7 +597,7 @@ HeaderMatch vasp5_at(const Window& w, bool at_end) {
 
 /// matchHeader's numeric part: the scale line at 1, three lattice rows at 2 to 4,
 /// then the VASP 4 or VASP 5 layout lines.
-HeaderMatch header_tail(const Window& w, bool at_end) {
+HeaderMatch header_tail(const Window& w, bool at_end, Reader reader) {
     if (w.size < 2) {
         return HeaderMatch{};
     }
@@ -615,17 +619,17 @@ HeaderMatch header_tail(const Window& w, bool at_end) {
     if (w.size <= 5) {
         return prefix_match();
     }
-    return counts_line(w[5]) ? vasp4_at(w, at_end) : vasp5_at(w, at_end);
+    return counts_line(w[5]) ? vasp4_at(w, at_end, reader) : vasp5_at(w, at_end, reader);
 }
 
 /// matchHeader (README): whether the window starts an XDATCAR header. The
 /// configuration lines are checked first, on two lines only, since this runs on
 /// every row.
-HeaderMatch match_header(const Window& w, bool at_end) {
+HeaderMatch match_header(const Window& w, bool at_end, Reader reader) {
     if (w.size >= 8 && !may_be_configuration(w[6]) && !may_be_configuration(w[7])) {
         return HeaderMatch{};
     }
-    return header_tail(w, at_end);
+    return header_tail(w, at_end, reader);
 }
 
 // ---------------------------------------------------------------------------
@@ -643,15 +647,15 @@ bool poscar_like(const Window& w) {
 /// The sniffing step at the window's first line (the spec's sniffRow, and the
 /// blank-line rule of the driver). A blank line is skipped unless a header
 /// starts on it (R19a), in which case the XDATCAR machine reads it.
-Verdict sniff_first(const Window& w, bool at_end) {
+Verdict sniff_first(const Window& w, bool at_end, Reader reader) {
     const Line& first = w[0];
     if (blank(first)) {
-        return match_header(w, at_end).kind == HeaderMatch::Kind::no ? Verdict::skip : Verdict::xdatcar;
+        return match_header(w, at_end, reader).kind == HeaderMatch::Kind::no ? Verdict::skip : Verdict::xdatcar;
     }
     if (item_line(first)) {
         return Verdict::lammps_dump;
     }
-    if (match_header(w, at_end).kind != HeaderMatch::Kind::no) {
+    if (match_header(w, at_end, reader).kind != HeaderMatch::Kind::no) {
         return Verdict::xdatcar;
     }
     if (!count_line(first) || w.size < 2) {
@@ -1046,7 +1050,7 @@ private:
             if (!gather(sink, kSniffLookahead, w, at_end)) {
                 return Step::held;
             }
-            const Verdict verdict = sniff_first(w, at_end);
+            const Verdict verdict = sniff_first(w, at_end, Reader::scanner);
             if (verdict == Verdict::skip) {
                 return Step::consumed;
             }
@@ -1587,7 +1591,7 @@ private:
 
     /// A header starts at the window's first line (START): begins the frame.
     bool xdat_head_at(const Window& w, bool at_end, Sink& sink) {
-        const HeaderMatch m = match_header(w, at_end);
+        const HeaderMatch m = match_header(w, at_end, Reader::scanner);
         if (m.kind != HeaderMatch::Kind::yes) {
             return false;
         }
@@ -1664,7 +1668,7 @@ private:
         // Decided 6 and 25: a whole header or a whole configuration line where rows are expected is
         // the cut-middle error. A header prefix, or a configuration-line prefix, that runs to the end
         // of the file is the cut tail: the incomplete frame is dropped (droppedTail), no error.
-        const HeaderMatch::Kind kind = match_header(w, at_end).kind;
+        const HeaderMatch::Kind kind = match_header(w, at_end, Reader::scanner).kind;
         if (kind == HeaderMatch::Kind::yes || (ln.terminated && configuration_line(ln))) {
             frame_fault(log_.count, " is cut short, but only the last frame may be");
         }
@@ -1710,7 +1714,7 @@ private:
             xdat_start_rows(ln, sink);
             return;
         }
-        if (match_header(w, at_end).kind == HeaderMatch::Kind::prefix) {
+        if (match_header(w, at_end, Reader::scanner).kind == HeaderMatch::Kind::prefix) {
             log_.begin(sink, ln);
             xdat_.kind = kXdatTailcut;
             return;
@@ -1788,7 +1792,7 @@ std::string_view sniff(std::string_view bytes, bool final) {
             w.lines[w.size++] = index_line(index, k, final);
         }
         const bool at_end = final && i + kNeed >= n;
-        switch (detail::sniff_first(w, at_end)) {
+        switch (detail::sniff_first(w, at_end, detail::Reader::sniff)) {
             case detail::Verdict::skip:
                 continue;
             case detail::Verdict::lammps_dump:

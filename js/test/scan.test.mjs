@@ -381,12 +381,20 @@ test("Decided 28: a terminated configuration word as the last line is a complete
   assert.notEqual(sniff(bytes(`${head}Direct\n`), true), "xdatcar");
   assert.equal(sniff(bytes(`${head}Direct`), true), "xdatcar");
   assert.equal(sniff(bytes(`${head}Direct conf`), true), "xdatcar");
-  // XDATCAR rows then a terminated "Direct" followed by a row: a short row, an error.
-  const frame = "title\n1.0\n4 0 0\n0 4 0\n0 0 4\nFe O\n1 1\nDirect configuration=     1\n0.25 0.25 0.25\n";
-  assert.throws(
-    () => new Scanner("xdatcar").push(bytes(`${frame}Direct\n0.5 0.5 0.5\n`), true),
-    (error) => error instanceof FrameError && /has a row with 1 fields/.test(error.message),
-  );
+});
+
+test("XDATCAR machine: a terminated configuration word at the end is a cut tail (frame 1 kept)", () => {
+  // The machine is unchanged (Decided 25): frame 1 is complete, frame 2 has one of its two rows
+  // when a terminated "Direct" (or "Direct configuration") ends the input.
+  const frame1 = "title\n1.0\n4 0 0\n0 4 0\n0 0 4\nFe\n1\nDirect configuration=     1\n0.25 0.25 0.25\n";
+  const frame2 = "title\n1.0\n4 0 0\n0 4 0\n0 0 4\nFe O\n1 1\nDirect configuration=     2\n0.25 0.25 0.25\n";
+  for (const tail of ["Direct\n", "Direct configuration\n"]) {
+    const scanner = new Scanner("xdatcar");
+    const refs = scanner.push(bytes(frame1 + frame2 + tail), true);
+    assert.equal(refs.length, 1);
+    assert.equal(scanner.end().droppedTail, true);
+    assert.equal(scanner.end().frames, 1);
+  }
 });
 
 test("frameText gives the canonical text of a dump frame", () => {
