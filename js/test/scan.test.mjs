@@ -97,9 +97,12 @@ function cursorOffset(cursor) {
   return Number(new DataView(cursor.buffer, cursor.byteOffset, cursor.byteLength).getBigUint64(24, true));
 }
 
-/** A cursor of 72 bytes with the given fields (the layout of io::scan::Cursor). */
+/**
+ * A cursor with the given fields, laid out as io::scan::Cursor::to_bytes: a 48-byte header (version,
+ * format, state, flags as u32; frames, offset, line and the scratch count as u64), then the scratch words.
+ */
 function cursorWith({
-  version = 1,
+  version = 3,
   format = 1,
   state = 0,
   flags = 0,
@@ -108,7 +111,7 @@ function cursorWith({
   line = 1,
   scratch = [0, 0, 0, 0],
 }) {
-  const out = new Uint8Array(72);
+  const out = new Uint8Array(48 + 8 * scratch.length);
   const view = new DataView(out.buffer);
   view.setUint32(0, version, true);
   view.setUint32(4, format, true);
@@ -117,8 +120,9 @@ function cursorWith({
   view.setBigUint64(16, BigInt(frames), true);
   view.setBigUint64(24, BigInt(offset), true);
   view.setBigUint64(32, BigInt(line), true);
+  view.setBigUint64(40, BigInt(scratch.length), true);
   scratch.forEach((v, k) => {
-    view.setBigUint64(40 + 8 * k, BigInt(v), true);
+    view.setBigUint64(48 + 8 * k, BigInt(v), true);
   });
   return out;
 }
@@ -156,7 +160,8 @@ test("a scanner resumed from a cursor after any prefix gives the same refs", () 
       const head = first.push(data.subarray(0, prefix), false);
       const cursor = first.cursor;
       assert.ok(cursor instanceof Uint8Array);
-      assert.equal(cursor.length, 72);
+      // A 48-byte header and the test machine's four scratch words.
+      assert.equal(cursor.length, 80);
       const resumed = new Scanner("lines-test", {}, cursor);
       const tail = resumed.push(data.subarray(cursorOffset(cursor)), true);
       assert.deepEqual([...head, ...tail], whole, `trial ${trial}, prefix ${prefix}`);
@@ -255,7 +260,7 @@ test("a forged cursor is a FrameError: a start past the offset, a frame count pa
   // A line of 0: lines are numbered from 1.
   assert.throws(() => new Scanner("lines-test", {}, cursorWith({ line: 0 })), FrameError);
   // A valid one is accepted.
-  assert.equal(new Scanner("lines-test", {}, cursorWith({ line: 1 })).cursor.length, 72);
+  assert.equal(new Scanner("lines-test", {}, cursorWith({ line: 1 })).cursor.length, 80);
 });
 
 test("the last frame number cannot wrap: one more frame is a FrameError", () => {

@@ -157,7 +157,7 @@ jobs:
 
   macos:
     name: C++ and pytest (macOS)
-    # Manual only until the Linux job is green; re-enable for push/pull_request then.
+    # Manual only (workflow_dispatch) is the chosen setting: this job does not run on push or pull_request.
     if: ${{ github.event_name == 'workflow_dispatch' }}
     runs-on: macos-latest
     timeout-minutes: 45
@@ -307,11 +307,19 @@ jobs:
       # below run against the full build. build-wasm.sh reads the
       # FASTATOMS_<NAME>_SOURCE_DIR variables from the job env.
       - name: Build WASM (minimal, gemmy, full)
+        id: wasm
         working-directory: js
         run: |
-          bash scripts/build-wasm.sh --minimal
-          bash scripts/build-wasm.sh --gemmy
-          bash scripts/build-wasm.sh --full --test  # --test: the scanner's test format for npm test
+          set -o pipefail
+          {
+            bash scripts/build-wasm.sh --minimal
+            bash scripts/build-wasm.sh --gemmy
+            bash scripts/build-wasm.sh --full --test  # --test: the scanner's test format for npm test
+          } 2>&1 | tee "$RUNNER_TEMP/wasm-build.log"
+
+      - name: Annotate WASM build failure
+        if: ${{ failure() && steps.wasm.outcome == 'failure' }}
+        run: scripts/ci-annotate.sh "$RUNNER_TEMP/wasm-build.log" "Build WASM"
 
       - name: npm run check
         id: check
@@ -325,8 +333,15 @@ jobs:
         run: scripts/ci-annotate.sh "$RUNNER_TEMP/npm-check.log" "npm run check"
 
       - name: npm test
+        id: test
         working-directory: js
-        run: npm test
+        run: |
+          set -o pipefail
+          npm test 2>&1 | tee "$RUNNER_TEMP/npm-test.log"
+
+      - name: Annotate npm test failure
+        if: ${{ failure() && steps.test.outcome == 'failure' }}
+        run: scripts/ci-annotate.sh "$RUNNER_TEMP/npm-test.log" "npm test"
 
   fuzz-long:
     name: Long neighbour-batch fuzz
