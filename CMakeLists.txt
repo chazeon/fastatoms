@@ -67,6 +67,7 @@ set(FASTATOMS_SOURCES
     src/core/cell.cpp
     src/core/elements.cpp
     src/core/value.cpp
+    src/util/line_index.cpp
     src/io/format.cpp)
 
 set(FASTATOMS_FEATURE_DEFINES)

@@ -132,6 +132,7 @@ set(FASTATOMS_CORE_SOURCES
     src/optimize/registry.cpp
     src/optimize/steepest_descent.cpp
     src/optimize/variables.cpp
+    src/util/line_index.cpp
     src/util/process.cpp
     src/util/text.cpp
     src/version.cpp)

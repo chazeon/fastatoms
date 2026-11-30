@@ -2,6 +2,7 @@
 #include "fastatoms/io/format.hpp"
 
 #include "fastatoms/core/elements.hpp"
+#include "fastatoms/util/line_index.hpp"
 #include <algorithm>
 #include <cctype>
 #include <charconv>
@@ -368,24 +369,6 @@ std::string_view trim_view(std::string_view s) {
     return s;
 }
 
-/// Lines of `text`, without their terminators (a trailing '\r' is dropped).
-std::vector<std::string_view> lines_of(std::string_view text) {
-    std::vector<std::string_view> lines;
-    while (!text.empty()) {
-        const auto nl = text.find('\n');
-        std::string_view line = text.substr(0, nl);
-        if (!line.empty() && line.back() == '\r') {
-            line.remove_suffix(1);
-        }
-        lines.push_back(line);
-        if (nl == std::string_view::npos) {
-            break;
-        }
-        text.remove_prefix(nl + 1);
-    }
-    return lines;
-}
-
 /// Whitespace-separated tokens of `line`.
 std::vector<std::string_view> tokens_of(std::string_view line) {
     std::vector<std::string_view> tokens;
@@ -408,10 +391,13 @@ bool is_real(std::string_view token) {
 }
 
 /// LAMMPS dump magic, as ASE matches it: a line that is exactly "ITEM: TIMESTEP".
-bool has_lammps_dump_magic(const std::vector<std::string_view>& lines) {
-    return std::any_of(lines.begin(), lines.end(), [](std::string_view line) {
-        return trim_view(line) == "ITEM: TIMESTEP";
-    });
+bool has_lammps_dump_magic(const util::LineIndex& lines) {
+    for (std::size_t i = 0; i < lines.size(); ++i) {
+        if (trim_view(lines[i]) == "ITEM: TIMESTEP") {
+            return true;
+        }
+    }
+    return false;
 }
 
 bool has_cif_signature(std::string_view head) {
@@ -420,10 +406,11 @@ bool has_cif_signature(std::string_view head) {
 }
 
 /// A LAMMPS data header: an "atoms" count line and a "<lo> <hi> xlo xhi" box line.
-bool has_lammps_data_signature(const std::vector<std::string_view>& lines) {
+bool has_lammps_data_signature(const util::LineIndex& lines) {
     bool atoms = false;
     bool box = false;
-    for (const std::string_view line : lines) {
+    for (std::size_t i = 0; i < lines.size(); ++i) {
+        const std::string_view line = lines[i];
         atoms = atoms || line.find("atoms") != std::string_view::npos;
         const std::string_view t = trim_view(line);
         box = box || (t.size() >= 7 && t.substr(t.size() - 7) == " xlo xhi");
@@ -435,7 +422,7 @@ bool has_lammps_data_signature(const std::vector<std::string_view>& lines) {
 /// third line (counted from that one) is an atom row, a label then three numbers.
 /// Only consulted for input with no name or extension, as ASE does.
 bool looks_like_xyz(std::string_view head) {
-    const auto lines = lines_of(head);
+    const util::LineIndex lines(head);
     std::size_t i = 0;
     while (i < lines.size() && trim_view(lines[i]).empty()) {
         ++i;
@@ -485,7 +472,7 @@ std::string guess_format(std::string_view filename, std::string_view head) {
     } else if (has("poscar") || has("contcar") || has("centcar")) {
         guess = "vasp";
     } else if (!head.empty()) {
-        const auto lines = lines_of(head);
+        const util::LineIndex lines(head);
         if (has_lammps_dump_magic(lines)) {
             guess = "lammps-dump";
         } else if (has_cif_signature(head)) {

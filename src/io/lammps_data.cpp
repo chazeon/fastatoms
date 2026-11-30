@@ -229,7 +229,7 @@ Atoms read_lammps_data(std::string_view text, const LammpsDataReadOptions& optio
     if (text.empty()) {
         throw FormatError("empty LAMMPS data file");
     }
-    const auto lines = split_lines(text);
+    const auto lines = lammps_lines(text);
     const std::string comment(trim(lines[0]));
 
     std::int64_t natoms = -1;

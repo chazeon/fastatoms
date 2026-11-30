@@ -22,38 +22,25 @@
 #include "fastatoms/core/value.hpp"
 #include "fastatoms/core/vec3.hpp"
 #include "fastatoms/io/format.hpp"
+#include "fastatoms/util/line_index.hpp"
 
 namespace fastatoms::io {
 namespace {
 
-using Lines = std::vector<std::string_view>;
+using Lines = util::LineIndex;
 using Tokens = std::vector<std::string_view>;
 
 bool is_blank_char(char c) noexcept {
     return c == ' ' || c == '\t' || c == '\r' || c == '\v' || c == '\f';
 }
 
-/// Lines without their terminator. CRLF is handled by dropping the '\r'; a
-/// leading UTF-8 byte-order mark is dropped.
-Lines split_lines(std::string_view text) {
+/// The text without a leading UTF-8 byte-order mark. The readers index its
+/// lines, so the offsets they keep are into this text.
+std::string_view without_bom(std::string_view text) {
     if (text.starts_with("\xEF\xBB\xBF")) {
         text.remove_prefix(3);
     }
-    Lines lines;
-    std::size_t start = 0;
-    while (start < text.size()) {
-        std::size_t end = text.find('\n', start);
-        if (end == std::string_view::npos) {
-            end = text.size();
-        }
-        std::string_view line = text.substr(start, end - start);
-        if (!line.empty() && line.back() == '\r') {
-            line.remove_suffix(1);
-        }
-        lines.push_back(line);
-        start = end + 1;
-    }
-    return lines;
+    return text;
 }
 
 Tokens tokens(std::string_view line) {
@@ -192,8 +179,11 @@ struct Header {
 };
 
 /// Parses a header starting at `first` (the comment line). Handles VASP 4 and
-/// VASP 5 layouts, scale lines and atom counts.
-Header parse_header(const Lines& lines, std::size_t first, const PoscarReadOptions& options) {
+/// VASP 5 layouts, scale lines and atom counts. `check_counts` tests each count
+/// against the coordinate lines left in `lines`; the frame reader turns it off,
+/// since the framing has checked the counts against the whole file.
+Header parse_header(const Lines& lines, std::size_t first, const PoscarReadOptions& options,
+                    bool check_counts = true) {
     Header h;
     h.comment = std::string(line_at(lines, first, "comment line"));
 
@@ -292,7 +282,7 @@ Header parse_header(const Lines& lines, std::size_t first, const PoscarReadOptio
             fail(counts_at, "bad atom count '" + std::string(t) + "'");
         }
         const auto count = static_cast<std::uint64_t>(*c);
-        if (count > remaining - total) {
+        if (check_counts && count > remaining - total) {
             fail(counts_at, "atom count '" + std::string(t) + "' needs more coordinate lines than the " +
                                 std::to_string(remaining) + " left in the file");
         }
@@ -626,7 +616,7 @@ std::string one_line(std::string text) {
 }  // namespace
 
 Atoms read_poscar(std::string_view text, const PoscarReadOptions& options) {
-    const Lines lines = split_lines(text);
+    const Lines lines(without_bom(text));
     const Header h = parse_header(lines, 0, options);
     const std::size_t n = h.size();
 
@@ -743,12 +733,54 @@ std::string write_poscar(const Atoms& atoms, const PoscarWriteOptions& options) 
     return out;
 }
 
+Atoms read_xdatcar_frame(std::string_view frame, std::string_view header,
+                         const PoscarReadOptions& options, std::uint64_t first_line) {
+    // Messages name the file line of index i: first_line is index 0 of the frame.
+    const std::size_t file_base = static_cast<std::size_t>(first_line) - 1;
+    const Lines lines(frame);
+    std::size_t i = 0;
+    std::optional<Header> parsed;
+    if (!header.empty()) {
+        parsed = parse_header(Lines(header), 0, options, false);
+    } else {
+        // The frame has its own header (a variable-cell file): skip it.
+        parsed = parse_header(lines, 0, options, false);
+        i = skip_blank(lines, parsed->next);
+    }
+    const Header& h = *parsed;
+    if (i >= lines.size()) {
+        throw FormatError("vasp: XDATCAR frame has no configuration line");
+    }
+    const std::optional<bool> cartesian = configuration_mode(lines[i]);
+    if (!cartesian) {
+        fail(file_base + i, "expected a 'Direct configuration=' line");
+    }
+    ++i;
+
+    const std::size_t n = h.size();
+    std::vector<double> coords(3 * n);
+    for (std::size_t a = 0; a < n; ++a) {
+        if (i >= lines.size()) {
+            throw FormatError("vasp: XDATCAR frame ends before its atoms");
+        }
+        double* xyz = coords.data() + 3 * a;
+        if (!try_vec3(lines[i], xyz)) {
+            // Throws, naming the line.
+            parse_position(lines[i], file_base + i, false, xyz, nullptr);
+        }
+        ++i;
+    }
+    return make_atoms(h, coords, *cartesian, {});
+}
+
 std::vector<Atoms> read_xdatcar(std::string_view text, const PoscarReadOptions& options) {
-    const Lines lines = split_lines(text);
+    text = without_bom(text);
+    const Lines lines(text);
     // A file cut off mid-write ends in a line without its newline.
     const bool may_be_cut = !text.empty() && text.back() != '\n';
     std::vector<Atoms> frames;
     std::optional<Header> header;
+    std::string_view shared_header;  // the fixed-cell header's lines, from the first header
     bool truncated = false;
     std::size_t i = skip_blank(lines, 0);
 
@@ -760,6 +792,7 @@ std::vector<Atoms> read_xdatcar(std::string_view text, const PoscarReadOptions& 
         if (header) {
             cartesian = configuration_mode(lines[i]);
         }
+        const bool own_header = !cartesian;
         if (!cartesian) {
             // A header is at least six lines, then the configuration line.
             if (header && lines.size() - start < 7 + header->size()) {
@@ -767,6 +800,9 @@ std::vector<Atoms> read_xdatcar(std::string_view text, const PoscarReadOptions& 
                 break;
             }
             header = parse_header(lines, i, options);
+            const std::size_t header_begin = lines.begin(start);
+            shared_header =
+                text.substr(header_begin, lines.next(header->next - 1) - header_begin);
             i = skip_blank(lines, header->next);
             if (i >= lines.size()) {
                 truncated = true;
@@ -777,29 +813,37 @@ std::vector<Atoms> read_xdatcar(std::string_view text, const PoscarReadOptions& 
                 fail(i, "expected a 'Direct configuration=' line");
             }
         }
+        // The frame starts at its own header, or at its configuration line when
+        // the header is shared.
+        const std::size_t frame_begin = own_header ? start : i;
         ++i;
 
         const std::size_t n = header->size();
-        std::vector<double> coords(3 * n);
         for (std::size_t a = 0; a < n; ++a) {
             if (i >= lines.size()) {
                 truncated = true;
                 break;
             }
-            double* xyz = coords.data() + 3 * a;
+            double xyz[3];
             if (!try_vec3(lines[i], xyz)) {
                 if (may_be_cut && i + 1 == lines.size()) {
                     truncated = true;
                     break;
                 }
-                parse_position(lines[i], i, false, xyz, nullptr);  // throws, naming the line
+                // The row does not parse. The frame ends on it, so the frame
+                // reader throws, naming the line.
+                ++i;
+                break;
             }
             ++i;
         }
         if (truncated) {
             break;  // an incomplete last frame is dropped
         }
-        frames.push_back(make_atoms(*header, coords, *cartesian, {}));
+        const std::size_t begin = lines.begin(frame_begin);
+        const std::string_view frame = text.substr(begin, lines.next(i - 1) - begin);
+        frames.push_back(read_xdatcar_frame(frame, own_header ? std::string_view{} : shared_header,
+                                            options, frame_begin + 1));
         i = skip_blank(lines, i);
     }
 

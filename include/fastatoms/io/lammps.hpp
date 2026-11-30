@@ -19,6 +19,7 @@
 /// entry that names no element, or a Masses comment whose element disagrees
 /// with the stated mass.
 
+#include <cstdint>
 #include <map>
 #include <string>
 #include <string_view>
@@ -71,5 +72,14 @@ struct LammpsDumpReadOptions {
 
 [[nodiscard]] std::vector<Atoms> read_lammps_dump(std::string_view text,
                                                   const LammpsDumpReadOptions& options = {});
+
+/// One dump frame. `frame` starts at its ITEM: TIMESTEP line and runs through
+/// its last line; `first_line` is that line's 1-based number in the file. A frame
+/// cut short is an error here (the whole-text reader drops it). `header` is
+/// unused for dumps and is passed empty.
+/// \throws FormatError as read_lammps_dump does for the same frame.
+[[nodiscard]] Atoms read_lammps_dump_frame(std::string_view frame, std::string_view header,
+                                           const LammpsDumpReadOptions& options,
+                                           std::uint64_t first_line);
 
 }  // namespace fastatoms::io

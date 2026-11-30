@@ -19,9 +19,12 @@
 #include "fastatoms/core/elements.hpp"
 #include "fastatoms/core/value.hpp"
 #include "fastatoms/io/format.hpp"
+#include "fastatoms/util/line_index.hpp"
 
 namespace fastatoms::io {
 namespace {
+
+using util::LineIndex;
 
 // ---------------------------------------------------------------------------
 // Scanning
@@ -29,25 +32,6 @@ namespace {
 
 constexpr bool is_space(char c) noexcept {
     return c == ' ' || c == '\t' || c == '\r' || c == '\v' || c == '\f';
-}
-
-/// Lines without their terminators. A final newline does not start a new line.
-std::vector<std::string_view> split_lines(std::string_view text) {
-    std::vector<std::string_view> lines;
-    std::size_t start = 0;
-    while (start < text.size()) {
-        std::size_t stop = text.find('\n', start);
-        if (stop == std::string_view::npos) {
-            stop = text.size();
-        }
-        std::string_view line = text.substr(start, stop - start);
-        if (!line.empty() && line.back() == '\r') {
-            line.remove_suffix(1);
-        }
-        lines.push_back(line);
-        start = stop + 1;
-    }
-    return lines;
 }
 
 void split_fields(std::string_view line, std::vector<std::string_view>& fields) {
@@ -1073,26 +1057,25 @@ bool is_vec_line(std::string_view line) noexcept {
     return line.substr(i, 3) == "VEC";
 }
 
-/// Number of VEC lines starting at line index `first`. ASE allows three.
-std::size_t count_vec_lines(const std::vector<std::string_view>& lines, std::size_t first) {
+/// Number of consecutive VEC lines starting at line index `first`. The framing
+/// takes all of them, and the frame reader allows three.
+std::size_t vec_run(const LineIndex& lines, std::size_t first) {
     std::size_t count = 0;
     while (first + count < lines.size() && is_vec_line(lines[first + count])) {
         ++count;
-    }
-    if (count > 3) {
-        fail_at(first + 4, "more than 3 VEC lines after the atoms");
     }
     return count;
 }
 
 /// The cell from the VEC lines at `first`: VEC n is row n-1, and an axis that has
-/// a vector is periodic. ASE requires them in order, starting at VEC1.
-Mat3 read_vec_lines(const std::vector<std::string_view>& lines, std::size_t first,
-                    std::size_t count, std::vector<std::string_view>& fields,
+/// a vector is periodic. ASE requires them in order, starting at VEC1. `first_line`
+/// is the file line of index 0 of `lines`.
+Mat3 read_vec_lines(const LineIndex& lines, std::size_t first, std::size_t count,
+                    std::size_t first_line, std::vector<std::string_view>& fields,
                     std::array<bool, 3>& periodic) {
     std::array<double, 9> rows{};
     for (std::size_t ln = 0; ln < count; ++ln) {
-        const std::size_t line_no = first + ln + 1;
+        const std::size_t line_no = first_line + first + ln;
         split_fields(lines[first + ln], fields);
         long long number = 0;
         if (fields.size() != 4 || fields.front().size() < 4 ||
@@ -1113,11 +1096,12 @@ Mat3 read_vec_lines(const std::vector<std::string_view>& lines, std::size_t firs
     return Mat3(rows[0], rows[1], rows[2], rows[3], rows[4], rows[5], rows[6], rows[7], rows[8]);
 }
 
-/// Read the frame whose atom count is on line `next`, and advance `next` past
-/// it. `fields` is scratch space.
-Atoms read_frame(const std::vector<std::string_view>& lines, std::size_t& next,
-                 std::vector<std::string_view>& fields, const XyzReadOptions& options) {
-    const std::size_t count_index = next;
+/// Where the frame whose atom count is line `count_index` ends (exclusive). It
+/// makes the checks that need the whole text: the count, the comment line and
+/// the lines left for the atoms. The VEC lines after the atoms belong to the frame.
+std::size_t frame_end(const LineIndex& lines, std::size_t count_index,
+                      const XyzReadOptions& options) {
+    std::vector<std::string_view> fields;
     split_fields(lines[count_index], fields);
     long long natoms = 0;
     if (fields.empty() || !parse_long(fields.front(), natoms) || natoms < 0) {
@@ -1138,15 +1122,46 @@ Atoms read_frame(const std::vector<std::string_view>& lines, std::size_t& next,
                                      " lines follow the comment line");
     }
     const auto count = static_cast<std::size_t>(natoms);
+    // As in ASE, VEC lines after the atoms belong to the frame. Plain XYZ has none.
+    const std::size_t vec_first = comment_index + 1 + count;
+    const std::size_t vec_count =
+        options.extended && vec_first < lines.size() ? vec_run(lines, vec_first) : 0;
+    return vec_first + vec_count;
+}
+
+/// Parses one frame. `lines` holds the frame's lines from its atom count line
+/// (index 0); `first_line` is that line's number in the file, for messages.
+Atoms parse_frame(const LineIndex& lines, std::uint64_t first_line,
+                  const XyzReadOptions& options) {
+    const auto file_line = [first_line](std::size_t local) {
+        return static_cast<std::size_t>(first_line) + local;
+    };
+    std::vector<std::string_view> fields;
+    const std::size_t count_index = 0;
+    split_fields(lines[count_index], fields);
+    long long natoms = 0;
+    if (fields.empty() || !parse_long(fields.front(), natoms) || natoms < 0) {
+        fail_at(file_line(count_index),
+                "expected an atom count, found '" +
+                    std::string(fields.empty() ? std::string_view{} : fields.front()) + "'");
+    }
+    const std::size_t comment_index = count_index + 1;
+    if (comment_index >= lines.size()) {
+        fail_at(file_line(count_index), "the frame ends before its comment line");
+    }
+    const auto count = static_cast<std::size_t>(natoms);
     const std::string_view comment = lines[comment_index];
-    const std::size_t comment_line = comment_index + 1;
+    const std::size_t comment_line = file_line(comment_index);
 
     // VEC lines follow the atoms. As in ASE, a frame with them has a plain comment
     // and default columns: the cell comes from the VEC lines alone. Plain XYZ has
     // no VEC lines.
     const std::size_t vec_first = comment_index + 1 + count;
     const std::size_t vec_count =
-        options.extended && vec_first < lines.size() ? count_vec_lines(lines, vec_first) : 0;
+        options.extended && vec_first < lines.size() ? vec_run(lines, vec_first) : 0;
+    if (vec_count > 3) {
+        fail_at(file_line(vec_first + 3), "more than 3 VEC lines after the atoms");
+    }
 
     // A comment with key=value pairs is extended XYZ; anything else is plain. Plain
     // XYZ never parses the comment, so it is kept verbatim.
@@ -1177,11 +1192,11 @@ Atoms read_frame(const std::vector<std::string_view>& lines, std::size_t& next,
     std::size_t row = comment_index + 1;
     for (std::size_t atom = 0; atom < count; ++atom, ++row) {
         if (row >= lines.size()) {
-            fail_at(count_index + 1, "the frame declares " + std::to_string(count) +
-                                         " atoms but the text ends after " +
-                                         std::to_string(atom));
+            fail_at(file_line(count_index), "the frame declares " + std::to_string(count) +
+                                                " atoms but the text ends after " +
+                                                std::to_string(atom));
         }
-        const std::size_t line_no = row + 1;
+        const std::size_t line_no = file_line(row);
         split_fields(lines[row], fields);
         if (fields.size() < tokens_per_atom) {
             fail_at(line_no, "atom line has " + std::to_string(fields.size()) +
@@ -1192,11 +1207,11 @@ Atoms read_frame(const std::vector<std::string_view>& lines, std::size_t& next,
             read_column(columns[c], buffers[c], fields, line_no);
         }
     }
-    next = row + vec_count;
     std::array<bool, 3> vec_periodic{};
     Mat3 vec_cell;
     if (vec_count > 0) {
-        vec_cell = read_vec_lines(lines, row, vec_count, fields, vec_periodic);
+        vec_cell = read_vec_lines(lines, row, vec_count, static_cast<std::size_t>(first_line),
+                                  fields, vec_periodic);
     }
 
     // Positions, the labels and the atomic numbers come from their own columns. A Z
@@ -1814,8 +1829,13 @@ void append_frame(std::string& out, const Atoms& atoms, const XyzWriteOptions& o
 
 }  // namespace
 
+Atoms read_xyz_frame(std::string_view frame, [[maybe_unused]] std::string_view header,
+                     const XyzReadOptions& options, std::uint64_t first_line) {
+    return parse_frame(LineIndex(frame), first_line, options);
+}
+
 std::vector<Atoms> read_xyz(std::string_view text, const XyzReadOptions& options) {
-    const std::vector<std::string_view> lines = split_lines(text);
+    const LineIndex lines(text);
     std::vector<Atoms> frames;
     std::vector<std::string_view> fields;
     std::size_t next = 0;
@@ -1831,7 +1851,11 @@ std::vector<Atoms> read_xyz(std::string_view text, const XyzReadOptions& options
         if (next >= lines.size()) {
             break;
         }
-        frames.push_back(read_frame(lines, next, fields, options));
+        const std::size_t end = frame_end(lines, next, options);
+        const std::size_t begin = lines.begin(next);
+        frames.push_back(read_xyz_frame(text.substr(begin, lines.next(end - 1) - begin), {},
+                                        options, next + 1));
+        next = end;
     }
     return frames;
 }
