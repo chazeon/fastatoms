@@ -1174,28 +1174,82 @@ std::string sniff_js(const val& bytes, bool final) {
     });
 }
 
+/// An integer of a ref row (an offset, a count or a line): an integer in [0, 2^53].
+/// Anything else is refused before the cast, where NaN, a negative value or a value
+/// out of range would be undefined behaviour.
+std::uint64_t row_integer(double v, const char* what) {
+    if (!(v >= 0 && v <= 9007199254740992.0) || std::floor(v) != v) {
+        throw std::invalid_argument(std::string("scan: frame_text: ") + what +
+                                    " must be an integer in [0, 2**53]");
+    }
+    return static_cast<std::uint64_t>(v);
+}
+
+/// A ref from its seven numbers, as a push gives them (see JsScanner::push). Every value is
+/// checked first.
+fa::io::scan::FrameRef frame_ref_from_row(const std::vector<double>& row) {
+    if (row.size() != 7) {
+        throw std::invalid_argument("scan: frame_text: a ref is seven numbers");
+    }
+    fa::io::scan::FrameRef r;
+    const std::uint64_t number = row_integer(row[0], "the frame number");
+    if (number > 0xFFFFFFFFull) {
+        throw std::invalid_argument("scan: frame_text: the frame number is more than 32 bits");
+    }
+    r.number = static_cast<std::uint32_t>(number);
+    r.span = fa::io::scan::Span{row_integer(row[1], "the frame start"), row_integer(row[2], "the frame end")};
+    if (!std::isnan(row[3])) {
+        r.has_timestep = true;
+        r.timestep = row[3];
+    }
+    if (row[4] != -1.0) {
+        r.has_header = true;
+        r.header = fa::io::scan::Span{row_integer(row[4], "the header start"), row_integer(row[5], "the header end")};
+    }
+    r.first_line = row_integer(row[6], "the first line");
+    return r;
+}
+
+/// The bytes [lo, hi) of a JS array or typed array, clipped to its length.
+std::string bytes_range(const val& bytes, std::uint64_t lo, std::uint64_t hi) {
+    return bytes_in(bytes.call<val>("slice", static_cast<double>(lo), static_cast<double>(hi)));
+}
+
 /// The canonical text of one frame (io::scan::frame_text). `ref` is seven numbers, as
-/// a push gives them (see JsScanner::push_view).
+/// a push gives them (see JsScanner::push). Only the frame's bytes and its header's are
+/// copied out of `bytes`, so a frame costs its own size, not the input's.
 std::string frame_text_js(const val& bytes, const val& ref, const std::string& format) {
     return guarded([&] {
-        const std::string text = bytes_in(bytes);
-        const std::vector<double> row = doubles_from(ref);
-        if (row.size() != 7) {
-            throw std::invalid_argument("scan: frame_text: a ref is seven numbers");
+        const fa::io::scan::FrameRef r = frame_ref_from_row(doubles_from(ref));
+        const fa::io::scan::Span s = r.span;
+        const fa::io::scan::Span h = r.header;
+        const std::uint64_t n = js_length(bytes);
+        if (r.has_header && h.start <= h.end && h.end <= s.start && s.start <= s.end && s.end <= n) {
+            // The header lies before the frame: the two pieces are copied one after the
+            // other, and the offsets are moved to match.
+            fa::io::scan::FrameRef moved = r;
+            moved.header = fa::io::scan::Span{0, h.end - h.start};
+            moved.span = fa::io::scan::Span{h.end - h.start, h.end - h.start + (s.end - s.start)};
+            return fa::io::scan::frame_text(bytes_range(bytes, h.start, h.end) + bytes_range(bytes, s.start, s.end),
+                                            moved, format);
         }
-        fa::io::scan::FrameRef r;
-        r.number = static_cast<std::uint32_t>(row[0]);
-        r.span = fa::io::scan::Span{static_cast<std::uint64_t>(row[1]), static_cast<std::uint64_t>(row[2])};
-        if (!std::isnan(row[3])) {
-            r.has_timestep = true;
-            r.timestep = static_cast<std::int64_t>(row[3]);
+        // Otherwise one piece covers both ranges, and the offsets are moved to its start.
+        std::uint64_t lo = std::min(s.start, s.end);
+        std::uint64_t hi = std::max(s.start, s.end);
+        if (r.has_header) {
+            lo = std::min({lo, h.start, h.end});
+            hi = std::max({hi, h.start, h.end});
         }
-        if (row[4] >= 0) {
-            r.has_header = true;
-            r.header = fa::io::scan::Span{static_cast<std::uint64_t>(row[4]), static_cast<std::uint64_t>(row[5])};
+        if (hi > n) {
+            // Outside the input: the whole input is checked, as frame_text checks it.
+            return fa::io::scan::frame_text(bytes_in(bytes), r, format);
         }
-        r.first_line = static_cast<std::uint64_t>(row[6]);
-        return fa::io::scan::frame_text(text, r, format);
+        fa::io::scan::FrameRef moved = r;
+        moved.span = fa::io::scan::Span{s.start - lo, s.end - lo};
+        if (r.has_header) {
+            moved.header = fa::io::scan::Span{h.start - lo, h.end - lo};
+        }
+        return fa::io::scan::frame_text(bytes_range(bytes, lo, hi), moved, format);
     });
 }
 

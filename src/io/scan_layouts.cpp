@@ -10,8 +10,12 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -115,13 +119,32 @@ bool all_digits(std::string_view s) noexcept {
     return true;
 }
 
-/// The value of a run of digits (wraps past 2^64, S5).
+/// The value of a run of digits, saturated at 2^64 - 1: a count that large is
+/// never reached, so the frame it counts never completes (S5).
 U64 to_u64(std::string_view digits) noexcept {
+    constexpr U64 kMax = std::numeric_limits<U64>::max();
     U64 v = 0;
     for (const char c : digits) {
-        v = v * 10 + static_cast<U64>(c - '0');
+        const U64 d = static_cast<U64>(c - '0');
+        if (v > (kMax - d) / 10) {
+            return kMax;
+        }
+        v = v * 10 + d;
     }
     return v;
+}
+
+/// The sum of two counts, saturated at 2^64 - 1 (see to_u64).
+U64 sat_add(U64 a, U64 b) noexcept {
+    constexpr U64 kMax = std::numeric_limits<U64>::max();
+    return b > kMax - a ? kMax : a + b;
+}
+
+/// The double nearest the integer `digits` (exact up to 2^53, rounded above it,
+/// as a JS Number is). A TIMESTEP is not a count, so it does not saturate.
+double digits_to_double(std::string_view digits) {
+    const std::string text(digits);
+    return std::strtod(text.c_str(), nullptr);
 }
 
 /// S3 real: [+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eEdD][+-]?[0-9]+)?, the whole text.
@@ -223,7 +246,7 @@ bool counts_line(const Line& ln) {
 U64 counts_of(const Line& ln) {
     U64 sum = 0;
     for (const std::string_view w : fields_of(ln.text)) {
-        sum += to_u64(w);
+        sum = sat_add(sum, to_u64(w));
     }
     return sum;
 }
@@ -421,7 +444,7 @@ std::optional<U64> extxyz_columns(std::string_view comment) {
         if (!all_digits(parts[k])) {
             return std::nullopt;
         }
-        columns += to_u64(parts[k]);
+        columns = sat_add(columns, to_u64(parts[k]));
     }
     return columns;
 }
@@ -847,7 +870,7 @@ constexpr U64 kDumpAtoms = 4;
 struct DumpState {
     U64 kind{kDumpSkip};
     bool has_step{false};
-    U64 step{0};
+    double step{0.0};  ///< the TIMESTEP, as the double nearest it (saved as its bit pattern)
     bool has_count{false};
     U64 count{0};
     U64 box{0};  ///< the BOX BOUNDS lines read, of 3
@@ -1052,7 +1075,7 @@ private:
             case Row::lammps_dump:
                 w.push_back(dump_.kind);
                 w.push_back(dump_.has_step ? 1 : 0);
-                w.push_back(dump_.step);
+                w.push_back(std::bit_cast<U64>(dump_.step));
                 w.push_back(dump_.has_count ? 1 : 0);
                 w.push_back(dump_.count);
                 w.push_back(dump_.box);
@@ -1114,7 +1137,12 @@ private:
                 DumpState d;
                 d.kind = w[b];
                 d.has_step = flag(w[b + 1]);
-                d.step = w[b + 2];
+                const double step = std::bit_cast<double>(w[b + 2]);
+                // Infinity is a TIMESTEP past the double range (as JS Number gives it).
+                if (std::isnan(step) || step < 0 || (std::isfinite(step) && std::floor(step) != step)) {
+                    reject("the dump's timestep is not a count");
+                }
+                d.step = step;
                 d.has_count = flag(w[b + 3]);
                 d.count = w[b + 4];
                 d.box = w[b + 5];
@@ -1196,7 +1224,7 @@ private:
         if (log_.open && dump_complete() && log_.keeps(ln)) {
             FrameRef extra;
             extra.has_timestep = true;
-            extra.timestep = static_cast<std::int64_t>(dump_.step);
+            extra.timestep = dump_.step;
             log_.finish(sink, ln.end, extra, false);
         }
     }
@@ -1321,7 +1349,7 @@ private:
             frame_fault(log_.count, " has an ITEM: TIMESTEP block with no number");
         }
         dump_.has_step = true;
-        dump_.step = to_u64(t);
+        dump_.step = digits_to_double(t);
         dump_settle(ln, sink);
         dump_.kind = kDumpSkip;
     }
@@ -1627,9 +1655,10 @@ private:
     void xdat_rows(const Window& w, bool at_end, Sink& sink) {
         const Line& ln = w[0];
         if (!ln.terminated) {
-            // Decided 24, D': a strict prefix of a configuration line at the end opens a frame as a full
-            // configuration line would, so the incomplete frame before it is the cut-middle error.
-            if (configuration_prefix(ln)) {
+            // Decided 24, D': a configuration line at the end, whole or cut short, opens a frame as a full
+            // configuration line would, so the incomplete frame before it is the cut-middle error. A whole
+            // configuration line is never an atom row.
+            if (may_be_configuration(ln)) {
                 frame_fault(log_.count, " is cut short, but only the last frame may be");
             }
             xdat_unterminated_row(ln, sink);

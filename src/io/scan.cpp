@@ -394,7 +394,8 @@ bool Scanner::advance(std::string_view bytes, bool final, std::vector<FrameRef>&
             }
             if (step == detail::Step::held) {
                 if (final) {
-                    sink.fail("scan: internal: a machine held a line of the final push");                    return false;
+                    sink.fail("scan: internal: a machine held a line of the final push");
+                    return false;
                 }
                 break;
             }
@@ -446,12 +447,17 @@ ScanEnd Scanner::end() const {
 Stream::Stream(std::string_view format, const Cursor* resume) : scanner_(format, resume) {}
 
 bool Stream::push(std::string_view bytes, bool final, std::vector<FrameRef>& out, ScanError& err) {
-    // Bytes without a line end cannot complete a line, so they are only held.
-    // Otherwise every small push would rescan the whole pending line, and a long
-    // line in small pushes would cost quadratic work.
+    // Bytes without a line end only extend the unterminated tail, or a held line
+    // (one that waits for the line after it). A non-final push never reads an
+    // unterminated tail, so the scanner would decide the same lines again and
+    // leave the same cursor: the bytes are only held. The exception is a pending
+    // CR, whose line end the next byte decides. Without this, every small push
+    // rescans the whole held window, and a long line in small pushes would cost
+    // quadratic work.
     const Cursor& c = scanner_.cursor();
     const bool can_hold = !final && !scanner_.failed() && (c.flags & Cursor::kFinished) == 0;
-    if (can_hold && !pending_has_eol_ && bytes.find_first_of("\r\n") == std::string_view::npos) {
+    const bool pending_cr = !pending_.empty() && pending_.back() == '\r';
+    if (can_hold && !pending_cr && bytes.find_first_of("\r\n") == std::string_view::npos) {
         pending_.append(bytes);
         return true;
     }
@@ -464,7 +470,6 @@ bool Stream::push(std::string_view bytes, bool final, std::vector<FrameRef>& out
         return false;
     }
     pending_.erase(0, static_cast<std::size_t>(scanner_.cursor().offset - before));
-    pending_has_eol_ = pending_.find_first_of("\r\n") != std::string::npos;
     return true;
 }
 

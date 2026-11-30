@@ -31,6 +31,38 @@ namespace fastatoms::bindings {
 
 namespace {
 
+/// An integer of a ref row (an offset, a count or a line): an integer in [0, 2^53].
+/// Anything else is refused before the cast, where NaN, a negative value or a value
+/// out of range would be undefined behaviour.
+std::uint64_t row_integer(double v, const char* what) {
+    if (!(v >= 0 && v <= 9007199254740992.0) || std::floor(v) != v) {
+        throw py::value_error(std::string("frame_text: ") + what + " must be an integer in [0, 2**53]");
+    }
+    return static_cast<std::uint64_t>(v);
+}
+
+/// A ref from its row of a Scanner.push: number, start, end, timestep | NaN, header
+/// start | -1, header end | -1, first line. Every value is checked first.
+io::scan::FrameRef frame_ref_from_row(const std::vector<double>& row) {
+    io::scan::FrameRef ref;
+    const std::uint64_t number = row_integer(row[0], "the frame number");
+    if (number > 0xFFFFFFFFull) {
+        throw py::value_error("frame_text: the frame number is more than 32 bits");
+    }
+    ref.number = static_cast<std::uint32_t>(number);
+    ref.span = io::scan::Span{row_integer(row[1], "the frame start"), row_integer(row[2], "the frame end")};
+    if (!std::isnan(row[3])) {
+        ref.has_timestep = true;
+        ref.timestep = row[3];
+    }
+    if (row[4] != -1.0) {
+        ref.has_header = true;
+        ref.header = io::scan::Span{row_integer(row[4], "the header start"), row_integer(row[5], "the header end")};
+    }
+    ref.first_line = row_integer(row[6], "the first line");
+    return ref;
+}
+
 /// A scanner as Python holds it: the stream, and the name its errors carry.
 struct PyScanner {
     PyScanner(std::string_view format, const io::scan::Cursor* resume, std::string scanner_name)
@@ -186,20 +218,7 @@ void bind_scan(py::module_& m) {
                 throw py::value_error("frame_text input must be contiguous bytes");
             }
             const std::string_view bytes(static_cast<const char*>(info.ptr), static_cast<std::size_t>(info.size));
-            // The row layout of Scanner.push: number, start, end, timestep | NaN, header start | -1,
-            // header end | -1, first line.
-            io::scan::FrameRef ref;
-            ref.number = static_cast<std::uint32_t>(row[0]);
-            ref.span = io::scan::Span{static_cast<std::uint64_t>(row[1]), static_cast<std::uint64_t>(row[2])};
-            if (!std::isnan(row[3])) {
-                ref.has_timestep = true;
-                ref.timestep = static_cast<std::int64_t>(row[3]);
-            }
-            if (row[4] >= 0) {
-                ref.has_header = true;
-                ref.header = io::scan::Span{static_cast<std::uint64_t>(row[4]), static_cast<std::uint64_t>(row[5])};
-            }
-            ref.first_line = static_cast<std::uint64_t>(row[6]);
+            const io::scan::FrameRef ref = frame_ref_from_row(row);
             try {
                 return io::scan::frame_text(bytes, ref, format);
             } catch (const io::FormatError& e) {

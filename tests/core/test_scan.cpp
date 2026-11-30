@@ -5,6 +5,7 @@
 // tested at the end.
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -573,6 +574,32 @@ FA_TEST(scan_a_long_line_in_one_byte_pushes_is_linear) {
     }
 }
 
+FA_TEST(scan_a_long_line_in_a_held_window_in_kilobyte_pushes_is_linear) {
+    // "..." is held until the line after it is in the window, so the 4 MB line that
+    // follows it is held with it, and it arrives a kilobyte at a time.
+    const std::string line(std::size_t{4} << 20, 'a');
+    Stream stream("lines-test");
+    std::vector<FrameRef> refs;
+    ScanError err;
+    FA_CHECK(stream.push("...\n", false, refs, err));
+    const auto t0 = std::chrono::steady_clock::now();
+    for (std::size_t at = 0; at < line.size(); at += 1024) {
+        FA_CHECK(stream.push(std::string_view(line).substr(at, 1024), false, refs, err));
+    }
+    FA_CHECK(stream.push("\n---\n", true, refs, err));
+    const auto elapsed = std::chrono::steady_clock::now() - t0;
+    FA_CHECK(refs.size() == 1);
+    if (refs.size() == 1) {
+        FA_CHECK(refs[0].span.end == 4 + line.size() + 5);
+    }
+    FA_CHECK(elapsed < std::chrono::seconds(1));
+    if (!(elapsed < std::chrono::seconds(1))) {
+        std::printf("    4 MB held line in 1 KB pushes took %lld ms\n",
+                    static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                               elapsed).count()));
+    }
+}
+
 FA_TEST(scan_bom_is_skipped_and_its_bytes_count) {
     const Outcome out = run_whole("\xEF\xBB\xBF" "a\n---\n");
     FA_CHECK(out.ok);
@@ -861,6 +888,126 @@ FA_TEST(scan_frame_text_refuses_a_ref_of_another_layout) {
     FA_CHECK(scanner.push(text, true, refs, err));
     if (refs.size() == 1) {
         FA_CHECK_THROWS(frame_text(text, refs[0], "extxyz"), FormatError);
+    }
+}
+
+// Decided 24 (D') and the counts: the XDATCAR and extended XYZ edge cases.
+
+FA_TEST(scan_xdatcar_a_whole_configuration_line_where_a_row_is_expected_is_a_cut) {
+    // The frame has two atoms and one row before a configuration line: the frame is cut short, at
+    // frame 1, whether the last line is whole or cut short ("Direct c").
+    const std::string head = "Fe\n1.0\n1 0 0\n0 1 0\n0 0 1\nFe\n2\n";
+    const std::string whole = head + "Direct configuration=     1\n0 0 0\nDirect configuration=     2";
+    const std::string cut = head + "Direct configuration=     1\n0 0 0\nDirect c";
+    for (const std::string* input : {&whole, &cut}) {
+        std::vector<FrameRef> refs;
+        ScanError err;
+        Scanner scanner("xdatcar");
+        FA_CHECK(!scanner.push(*input, true, refs, err));
+        FA_CHECK(refs.empty());
+        FA_CHECK(err.frame == 1);
+        FA_CHECK(err.text == "frame 1 is cut short, but only the last frame may be");
+    }
+}
+
+FA_TEST(scan_xdatcar_a_whole_configuration_line_in_row_position_cuts_a_later_frame) {
+    // Frame 1 is complete; frame 2 has one of its two rows, then a whole configuration line, which
+    // is the cut-middle error at frame 2 and never a silent drop.
+    const std::string input = "Fe\n1.0\n1 0 0\n0 1 0\n0 0 1\nFe\n2\n"
+                              "Direct configuration=     1\n0 0 0\n0 0 1\n"
+                              "Direct configuration=     2\n0 0 0\nDirect configuration=     3";
+    std::vector<FrameRef> refs;
+    ScanError err;
+    Scanner scanner("xdatcar");
+    FA_CHECK(!scanner.push(input, true, refs, err));
+    FA_CHECK(refs.size() == 1);
+    FA_CHECK(err.frame == 2);
+    FA_CHECK(err.text == "frame 2 is cut short, but only the last frame may be");
+}
+
+FA_TEST(scan_extxyz_a_count_past_2_64_never_completes_its_frame) {
+    // 2^64 atoms saturate to 2^64 - 1: the frame never completes, so the input has no complete frame.
+    std::vector<FrameRef> refs;
+    ScanError err;
+    Scanner scanner("extxyz");
+    FA_CHECK(!scanner.push("18446744073709551616\n\nFe 0 0 0\nFe 1 1 1\n", true, refs, err));
+    FA_CHECK(refs.empty());
+    FA_CHECK(err.text == "no complete frame");
+}
+
+FA_TEST(scan_xdatcar_a_species_count_sum_past_2_64_never_completes_its_frame) {
+    // The counts sum to 2^64: it saturates, so the frame never completes. A wrapped sum would
+    // be 0 atoms, and the frame would complete at its configuration line.
+    const std::string input = "Fe\n1.0\n1 0 0\n0 1 0\n0 0 1\nFe Fe\n18446744073709551615 1\n"
+                              "Direct configuration=     1\n0 0 0\n";
+    std::vector<FrameRef> refs;
+    ScanError err;
+    Scanner scanner("xdatcar");
+    FA_CHECK(!scanner.push(input, true, refs, err));
+    FA_CHECK(refs.empty());
+    FA_CHECK(err.text == "no complete frame");
+}
+
+FA_TEST(scan_lammps_timestep_is_the_double_nearest_it_and_never_saturates) {
+    // 2^63 is exact; 2^64 is past the 64-bit integers and still reports its nearest double.
+    const auto dump = [](const std::string& step) {
+        return "ITEM: TIMESTEP\n" + step + "\nITEM: NUMBER OF ATOMS\n1\nITEM: BOX BOUNDS pp pp pp\n0 4\n0 4\n"
+               "0 4\nITEM: ATOMS id x y z\n1 0 0 0\n";
+    };
+    const std::pair<std::string, double> cases[] = {
+        {"9223372036854775808", 9.223372036854775808e18},
+        {"18446744073709551616", 1.8446744073709551616e19},
+        {"9007199254740993", 9007199254740992.0},  // 2^53 + 1 rounds to even
+        {"123", 123.0},
+        {std::string("1") + std::string(400, '0'), HUGE_VAL},  // past the double range: as JS does
+    };
+    for (const auto& [step, want] : cases) {
+        std::vector<FrameRef> refs;
+        ScanError err;
+        Scanner scanner("lammps-dump");
+        const std::string text = dump(step);
+        FA_CHECK(scanner.push(text, true, refs, err));
+        FA_CHECK(refs.size() == 1);
+        if (refs.size() == 1) {
+            FA_CHECK(refs[0].has_timestep);
+            FA_CHECK(refs[0].timestep == want);
+        }
+    }
+}
+
+FA_TEST(scan_lammps_timestep_survives_a_resume_from_its_cursor) {
+    // The TIMESTEP is saved in the cursor. Resumed inside the frame (one of its two atoms is
+    // read), the frame keeps its exact value. The sniffing reads nine lines ahead, so the head
+    // has ten.
+    const std::string head = "ITEM: TIMESTEP\n9223372036854775808\nITEM: NUMBER OF ATOMS\n2\n"
+                             "ITEM: BOX BOUNDS pp pp pp\n0 4\n0 4\n0 4\nITEM: ATOMS id x y z\n1 0 0 0\n";
+    std::vector<FrameRef> refs;
+    ScanError err;
+    Scanner first("lammps-dump");
+    FA_CHECK(first.push(head, false, refs, err));
+    FA_CHECK(refs.empty());
+    const Cursor cursor = first.cursor();
+    FA_CHECK(cursor.offset == head.size());
+    Scanner resumed("lammps-dump", &cursor);
+    FA_CHECK(resumed.push(std::string_view("2 0 0 0\n"), true, refs, err));
+    FA_CHECK(refs.size() == 1);
+    if (refs.size() == 1) {
+        FA_CHECK(refs[0].timestep == 9.223372036854775808e18);
+    }
+}
+
+FA_TEST(scan_frame_text_refuses_a_span_past_the_input) {
+    // A ref whose span ends past the input is refused, not read out of bounds.
+    const std::string text = "ITEM: TIMESTEP\n4\nITEM: NUMBER OF ATOMS\n1\nITEM: BOX BOUNDS pp pp pp\n0 4\n0 4\n0 4\n"
+                             "ITEM: ATOMS id x y z\n1 0 0 0\n";
+    std::vector<FrameRef> refs;
+    ScanError err;
+    Scanner scanner("lammps-dump");
+    FA_CHECK(scanner.push(text, true, refs, err));
+    if (refs.size() == 1) {
+        FrameRef bad = refs[0];
+        bad.span.end = text.size() + 1;
+        FA_CHECK_THROWS(frame_text(text, bad, "lammps-dump"), FormatError);
     }
 }
 

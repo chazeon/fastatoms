@@ -69,7 +69,7 @@ struct Span {
 struct FrameRef {
     std::uint32_t number{0};     ///< 1-based frame number
     Span span{};                 ///< first byte of the first line .. after the last terminator
-    std::int64_t timestep{0};    ///< the dump's TIMESTEP, when has_timestep
+    double timestep{0.0};        ///< the dump's TIMESTEP, the double nearest it, when has_timestep
     bool has_timestep{false};
     /// XDATCAR: the header that governs the frame, from its title line through
     /// its counts (or species) line, terminator included. For a variable-cell
@@ -207,7 +207,6 @@ public:
 private:
     Scanner scanner_;
     std::string pending_;
-    bool pending_has_eol_{false};  ///< pending_ holds a CR or LF, so the next push must scan
 };
 
 }  // namespace fastatoms::io::scan
