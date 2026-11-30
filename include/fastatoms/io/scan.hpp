@@ -101,7 +101,7 @@ struct ScanEnd {
 /// so it serialises to a byte layout. A cursor is untrusted input: the Scanner
 /// constructor validates it.
 struct Cursor {
-    static constexpr std::uint32_t kVersion = 2;
+    static constexpr std::uint32_t kVersion = 3;
     /// Size of the fixed part of to_bytes(): 4 x u32, 3 x u64, then the count of
     /// scratch words (u64). Each scratch word adds 8 bytes after it.
     static constexpr std::size_t kHeaderBytes = 48;
@@ -208,5 +208,12 @@ private:
     Scanner scanner_;
     std::string pending_;
 };
+
+#ifdef FASTATOMS_SCAN_TEST_FORMAT
+/// Test-only work counter: the bytes the scanner has indexed (every push that is not
+/// held in Stream adds its input), since the last reset.
+std::uint64_t test_scanned_bytes();
+void test_reset_scanned_bytes();
+#endif
 
 }  // namespace fastatoms::io::scan

@@ -1187,10 +1187,7 @@ std::uint64_t row_integer(double v, const char* what) {
 
 /// A ref from its seven numbers, as a push gives them (see JsScanner::push). Every value is
 /// checked first.
-fa::io::scan::FrameRef frame_ref_from_row(const std::vector<double>& row) {
-    if (row.size() != 7) {
-        throw std::invalid_argument("scan: frame_text: a ref is seven numbers");
-    }
+fa::io::scan::FrameRef frame_ref_from_row(const std::array<double, 7>& row) {
     fa::io::scan::FrameRef r;
     const std::uint64_t number = row_integer(row[0], "the frame number");
     if (number > 0xFFFFFFFFull) {
@@ -1210,9 +1207,19 @@ fa::io::scan::FrameRef frame_ref_from_row(const std::vector<double>& row) {
     return r;
 }
 
-/// The bytes [lo, hi) of a JS array or typed array, clipped to its length.
-std::string bytes_range(const val& bytes, std::uint64_t lo, std::uint64_t hi) {
-    return bytes_in(bytes.call<val>("slice", static_cast<double>(lo), static_cast<double>(hi)));
+/// The bytes of two JS arrays, one after the other. Both sources are prepared before the
+/// string is allocated, and the copy follows: an allocation may grow the heap, and a view of
+/// the heap must be read by its address, not through a view taken before it (see
+/// prepare_source). Callers take every slice before this call.
+std::string bytes_of_two(const val& first, const val& second) {
+    const Source a = prepare_source<unsigned char>(first);
+    const Source b = prepare_source<unsigned char>(second);
+    const std::size_t na = js_length(first);
+    const std::size_t nb = js_length(second);
+    std::string buffer(na + nb, '\0');
+    copy_in(a, reinterpret_cast<unsigned char*>(buffer.data()), na);
+    copy_in(b, reinterpret_cast<unsigned char*>(buffer.data()) + na, nb);
+    return buffer;
 }
 
 /// The canonical text of one frame (io::scan::frame_text). `ref` is seven numbers, as
@@ -1220,18 +1227,28 @@ std::string bytes_range(const val& bytes, std::uint64_t lo, std::uint64_t hi) {
 /// copied out of `bytes`, so a frame costs its own size, not the input's.
 std::string frame_text_js(const val& bytes, const val& ref, const std::string& format) {
     return guarded([&] {
-        const fa::io::scan::FrameRef r = frame_ref_from_row(doubles_from(ref));
+        // The ref is read into a fixed array: nothing is allocated on the heap before the
+        // slices of `bytes` are taken.
+        if (js_length(ref) != 7) {
+            throw std::invalid_argument("scan: frame_text: a ref is seven numbers");
+        }
+        std::array<double, 7> row{};
+        for (std::size_t i = 0; i < row.size(); ++i) {
+            row[i] = ref[i].as<double>();
+        }
+        const fa::io::scan::FrameRef r = frame_ref_from_row(row);
         const fa::io::scan::Span s = r.span;
         const fa::io::scan::Span h = r.header;
         const std::uint64_t n = js_length(bytes);
         if (r.has_header && h.start <= h.end && h.end <= s.start && s.start <= s.end && s.end <= n) {
-            // The header lies before the frame: the two pieces are copied one after the
-            // other, and the offsets are moved to match.
+            // The header lies before the frame: the two pieces are sliced, and then copied one
+            // after the other, and the offsets are moved to match.
             fa::io::scan::FrameRef moved = r;
             moved.header = fa::io::scan::Span{0, h.end - h.start};
             moved.span = fa::io::scan::Span{h.end - h.start, h.end - h.start + (s.end - s.start)};
-            return fa::io::scan::frame_text(bytes_range(bytes, h.start, h.end) + bytes_range(bytes, s.start, s.end),
-                                            moved, format);
+            const val head = bytes.call<val>("slice", static_cast<double>(h.start), static_cast<double>(h.end));
+            const val frame = bytes.call<val>("slice", static_cast<double>(s.start), static_cast<double>(s.end));
+            return fa::io::scan::frame_text(bytes_of_two(head, frame), moved, format);
         }
         // Otherwise one piece covers both ranges, and the offsets are moved to its start.
         std::uint64_t lo = std::min(s.start, s.end);
@@ -1249,7 +1266,8 @@ std::string frame_text_js(const val& bytes, const val& ref, const std::string& f
         if (r.has_header) {
             moved.header = fa::io::scan::Span{h.start - lo, h.end - lo};
         }
-        return fa::io::scan::frame_text(bytes_range(bytes, lo, hi), moved, format);
+        const val part = bytes.call<val>("slice", static_cast<double>(lo), static_cast<double>(hi));
+        return fa::io::scan::frame_text(bytes_of_two(part, part.call<val>("slice", 0.0, 0.0)), moved, format);
     });
 }
 

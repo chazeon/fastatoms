@@ -26,7 +26,7 @@ def _cursor_offset(cursor: bytes) -> int:
 
 def _cursor(
     *,
-    version: int = 2,
+    version: int = 3,
     format: int = 1,
     state: int = 0,
     flags: int = 0,
@@ -160,7 +160,7 @@ def test_unknown_format_and_bad_cursors_are_frame_errors_naming_no_frame() -> No
         scan.Scanner("no-such-format")
     assert cast(Any, unknown.value).frame is None
     with pytest.raises(FrameError) as newer:
-        scan.Scanner("lines-test", b"\x03" + bytes(71))  # version 3
+        scan.Scanner("lines-test", b"\x04" + bytes(71))  # version 4
     assert cast(Any, newer.value).frame is None
     with pytest.raises(FrameError) as short:
         scan.Scanner("lines-test", b"short")

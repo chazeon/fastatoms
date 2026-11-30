@@ -468,7 +468,7 @@ FA_TEST(scan_a_forged_cursor_is_rejected) {
     FA_CHECK(valid.cursor().line == 1);
 
     Cursor version = forged(0, 0, 1);
-    version.version = 3;
+    version.version = Cursor::kVersion + 1;
     FA_CHECK_THROWS(Scanner("lines-test", &version), FormatError);
 
     Cursor wrong_format = forged(0, 0, 1);
@@ -574,29 +574,34 @@ FA_TEST(scan_a_long_line_in_one_byte_pushes_is_linear) {
     }
 }
 
-FA_TEST(scan_a_long_line_in_a_held_window_in_kilobyte_pushes_is_linear) {
-    // "..." is held until the line after it is in the window, so the 4 MB line that
-    // follows it is held with it, and it arrives a kilobyte at a time.
-    const std::string line(std::size_t{4} << 20, 'a');
+FA_TEST(scan_a_16_mb_line_in_a_held_window_in_kilobyte_pushes_is_linear) {
+    // "..." is held until the line after it is in the window, so the 16 MB line that follows it
+    // is held with it, and it arrives a kilobyte at a time. The work is counted, not timed: the
+    // scanner may index each byte a constant number of times, never once per push.
+    const std::string line(std::size_t{16} << 20, 'a');
+    const std::string tail = "\n---\n";
+    const std::size_t total = 4 + line.size() + tail.size();
     Stream stream("lines-test");
     std::vector<FrameRef> refs;
     ScanError err;
     FA_CHECK(stream.push("...\n", false, refs, err));
-    const auto t0 = std::chrono::steady_clock::now();
+    test_reset_scanned_bytes();
     for (std::size_t at = 0; at < line.size(); at += 1024) {
         FA_CHECK(stream.push(std::string_view(line).substr(at, 1024), false, refs, err));
     }
-    FA_CHECK(stream.push("\n---\n", true, refs, err));
-    const auto elapsed = std::chrono::steady_clock::now() - t0;
+    FA_CHECK(stream.pending().size() == 4 + line.size());
+    FA_CHECK(stream.push(tail, true, refs, err));
+    const std::uint64_t scanned = test_scanned_bytes();
     FA_CHECK(refs.size() == 1);
     if (refs.size() == 1) {
-        FA_CHECK(refs[0].span.end == 4 + line.size() + 5);
+        FA_CHECK(refs[0].span.end == total);
     }
-    FA_CHECK(elapsed < std::chrono::seconds(1));
-    if (!(elapsed < std::chrono::seconds(1))) {
-        std::printf("    4 MB held line in 1 KB pushes took %lld ms\n",
-                    static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(
-                                               elapsed).count()));
+    // One pass over the held window (the final push), and nothing more: a quadratic scan would
+    // index about 128 GB here.
+    FA_CHECK(scanned <= 2 * total);
+    if (!(scanned <= 2 * total)) {
+        std::printf("    16 MB held line: %llu bytes indexed for %zu bytes\n",
+                    static_cast<unsigned long long>(scanned), total);
     }
 }
 
@@ -640,8 +645,8 @@ FA_TEST(scan_cursor_bytes_have_a_fixed_layout_and_round_trip) {
     // The fixed 48-byte header, then 8 bytes per scratch word.
     FA_CHECK(bytes.size() == Cursor::kHeaderBytes + 8 * 4);
     FA_CHECK(bytes.size() == 80);
-    // Little endian: version 2 first, the offset's low byte at byte 24.
-    FA_CHECK(static_cast<unsigned char>(bytes[0]) == 2);
+    // Little endian: version 3 first, the offset's low byte at byte 24.
+    FA_CHECK(static_cast<unsigned char>(bytes[0]) == 3);
     FA_CHECK(static_cast<unsigned char>(bytes[24]) == 0x88);
     FA_CHECK(static_cast<unsigned char>(bytes[31]) == 0x11);
     Cursor back;
@@ -658,9 +663,13 @@ FA_TEST(scan_cursor_from_bytes_rejects_bad_version_and_size) {
     ScanError err;
 
     std::string newer = bytes;
-    newer[0] = 3;
+    newer[0] = 4;
     FA_CHECK(!Cursor::from_bytes(newer, out, err));
     FA_CHECK(err.frame == 0);
+    FA_CHECK(err.text.find("version") != std::string::npos);
+    std::string older = bytes;
+    older[0] = 2;  // the version before the dump timestep word changed
+    FA_CHECK(!Cursor::from_bytes(older, out, err));
     FA_CHECK(err.text.find("version") != std::string::npos);
 
     FA_CHECK(!Cursor::from_bytes(bytes.substr(0, 47), out, err));

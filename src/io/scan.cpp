@@ -17,6 +17,15 @@
 
 namespace fastatoms::io::scan {
 
+#ifdef FASTATOMS_SCAN_TEST_FORMAT
+namespace {
+std::uint64_t scanned_bytes_count = 0;
+}  // namespace
+
+std::uint64_t test_scanned_bytes() { return scanned_bytes_count; }
+void test_reset_scanned_bytes() { scanned_bytes_count = 0; }
+#endif
+
 // ---------------------------------------------------------------------------
 // Cursor bytes
 // ---------------------------------------------------------------------------
@@ -353,6 +362,9 @@ bool Scanner::push(std::string_view bytes, bool final, std::vector<FrameRef>& ou
 
 bool Scanner::advance(std::string_view bytes, bool final, std::vector<FrameRef>& out,
                       ScanError& err) {
+#ifdef FASTATOMS_SCAN_TEST_FORMAT
+    scanned_bytes_count += bytes.size();
+#endif
     if ((cursor_.flags & Cursor::kFinished) != 0) {
         err = ScanError{0, "scan: push after the final push"};
         return false;
