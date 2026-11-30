@@ -103,7 +103,7 @@ struct Rng {
 /// closes an open frame), with CR, CRLF and LF endings, sometimes a BOM,
 /// sometimes no final terminator, and now and then a bad line.
 std::string random_input(Rng& rng) {
-    static const char* const kLines[] = {"a", "b c", "x", ""};
+    static const char* const kLines[] = {"a", "b c", "x", "", "..."};
     static const char* const kEnds[] = {"\n", "\r\n", "\r"};
     std::string text;
     if (rng.below(4) == 0) {
@@ -119,7 +119,7 @@ std::string random_input(Rng& rng) {
             text += "!bad";
             open = true;
         } else {
-            text += kLines[rng.below(4)];
+            text += kLines[rng.below(5)];
             open = true;
         }
         if (i + 1 < count || rng.below(3) != 0) {
@@ -276,6 +276,85 @@ FA_TEST(scan_final_counts_an_unterminated_last_line) {
     if (out.refs.size() == 1) {
         FA_CHECK((out.refs[0].span == Span{0, 5}));
     }
+}
+
+FA_TEST(scan_unterminated_last_line_completes_the_only_frame) {
+    // T1: a file whose only frame ends on an unterminated line is read.
+    Outcome out;
+    Scanner scanner("lines-test");
+    FA_CHECK(scanner.push("a\n---", true, out.refs, out.err));
+    FA_CHECK(out.refs.size() == 1);
+    if (out.refs.size() == 1) {
+        FA_CHECK((out.refs[0].span == Span{0, 5}));  // no terminator: the span ends at the text
+        FA_CHECK(out.refs[0].number == 1);
+    }
+    FA_CHECK((scanner.end() == ScanEnd{false, 1}));  // nothing was cut
+}
+
+FA_TEST(scan_unterminated_last_line_cuts_a_later_frame) {
+    // T1: "---" with no newline does not close the second frame: it is cut and dropped.
+    Outcome out;
+    Scanner scanner("lines-test");
+    FA_CHECK(scanner.push("a\n---\nb\n---", true, out.refs, out.err));
+    FA_CHECK(out.refs.size() == 1);
+    if (out.refs.size() == 1) {
+        FA_CHECK((out.refs[0].span == Span{0, 6}));
+    }
+    FA_CHECK((scanner.end() == ScanEnd{true, 1}));
+
+    // The same frame with its newline is complete, and nothing is dropped.
+    Outcome full;
+    Scanner terminated("lines-test");
+    FA_CHECK(terminated.push("a\n---\nb\n---\n", true, full.refs, full.err));
+    FA_CHECK(full.refs.size() == 2);
+    FA_CHECK((terminated.end() == ScanEnd{false, 2}));
+}
+
+FA_TEST(scan_unterminated_line_never_decides_anything) {
+    // "!bad" is an error when it has its newline; unterminated it is only a cut line.
+    Outcome out;
+    Scanner after_frame("lines-test");
+    FA_CHECK(after_frame.push("a\n---\n!bad", true, out.refs, out.err));
+    FA_CHECK(out.refs.size() == 1);
+    FA_CHECK((after_frame.end() == ScanEnd{true, 1}));
+
+    Outcome open;
+    Scanner in_frame("lines-test");
+    FA_CHECK(!in_frame.push("a\n!bad", true, open.refs, open.err));
+    FA_CHECK(open.err.frame == 0);  // no frame completes: the input has none
+    FA_CHECK(open.err.text.find("no complete frame") != std::string::npos);
+
+    Outcome bare;
+    Scanner none("lines-test");
+    FA_CHECK(!none.push("!bad", true, bare.refs, bare.err));
+    FA_CHECK(bare.err.text.find("no complete frame") != std::string::npos);
+}
+
+FA_TEST(scan_held_line_is_not_consumed_and_is_fed_again) {
+    // "..." is held until the line after it is in the window.
+    const std::string input = "a\n...\nb\n---\n";
+    Outcome out;
+    Scanner scanner("lines-test");
+    FA_CHECK(scanner.push(std::string_view(input).substr(0, 7), false, out.refs, out.err));
+    FA_CHECK(out.refs.empty());
+    FA_CHECK(scanner.cursor().offset == 2);  // the first byte of the held line
+    FA_CHECK(scanner.cursor().line == 2);
+    FA_CHECK(scanner.push(std::string_view(input).substr(2), true, out.refs, out.err));
+    FA_CHECK(out.refs.size() == 1);
+    if (out.refs.size() == 1) {
+        FA_CHECK((out.refs[0].span == Span{0, 12}));
+        FA_CHECK(out.refs[0].first_line == 1);
+    }
+}
+
+FA_TEST(scan_held_line_at_the_final_push_is_decided_by_the_end) {
+    // With no line after it, "..." is decided at the final push as an ordinary line.
+    Outcome out;
+    Scanner scanner("lines-test");
+    FA_CHECK(scanner.push("a\n---\n...\n", true, out.refs, out.err));
+    FA_CHECK(out.refs.size() == 1);
+    FA_CHECK((scanner.end() == ScanEnd{true, 1}));  // the "..." frame never closes
+    FA_CHECK(!scanner.failed());
 }
 
 FA_TEST(scan_final_drops_an_open_frame_and_end_reports_it) {

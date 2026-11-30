@@ -29,7 +29,7 @@ function rng(seed) {
 /** Lines of a small alphabet with CR, CRLF or LF endings. `---` only closes an open frame. */
 function randomInput(next) {
   // No empty line: a CR, then an empty line ending in LF, would read as one CRLF.
-  const lines = ["a", "b c", "x"];
+  const lines = ["a", "b c", "x", "..."];
   const ends = ["\n", "\r\n", "\r"];
   let text = "";
   const bom = next() < 0.25;
@@ -196,6 +196,27 @@ test("a frame still open at the final push is dropped, and end() reports it", ()
   const clean = new Scanner("lines-test");
   clean.push(bytes("a\n---\n"), true);
   assert.deepEqual(clean.end(), { droppedTail: false, frames: 1 });
+});
+
+test("an unterminated last line completes the only frame and cuts a later one (T1)", () => {
+  const only = new Scanner("lines-test");
+  assert.equal(only.push(bytes("a\n---"), true).length, 1);
+  assert.deepEqual(only.end(), { droppedTail: false, frames: 1 });
+
+  const later = new Scanner("lines-test");
+  assert.equal(later.push(bytes("a\n---\nb\n---"), true).length, 1);
+  assert.deepEqual(later.end(), { droppedTail: true, frames: 1 });
+});
+
+test("a held line is not consumed, and a resume from the cursor feeds it again", () => {
+  const data = bytes("a\n...\nb\n---\n");
+  const first = new Scanner("lines-test");
+  assert.equal(first.push(data.subarray(0, 7), false).length, 0);
+  const cursor = first.cursor;
+  assert.equal(cursorOffset(cursor), 2);
+  const resumed = new Scanner("lines-test", {}, cursor);
+  const rows = resumed.push(data.subarray(2), true);
+  assert.deepEqual(rows, [{ number: 1, start: 0, end: 12, timestep: null, header: null, firstLine: 1 }]);
 });
 
 test("an input with no complete frame at its final push is a FrameError naming no frame", () => {

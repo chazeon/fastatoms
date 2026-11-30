@@ -14,14 +14,19 @@
 ///   - Offsets are file offsets: byte 0 is the first byte of the input, a
 ///     leading UTF-8 BOM included. The BOM is skipped, but its bytes count.
 ///   - push() takes the bytes that start at cursor().offset. Bytes after the
-///     last complete line are not consumed; the caller feeds them again, in
-///     front of the next bytes. Stream does that for you.
+///     last complete line are not consumed, and neither is a line a machine
+///     holds for lookahead (the lines after it are not in the push yet). The
+///     caller feeds them again, in front of the next bytes. Stream does that for
+///     you.
 ///   - A line ends at LF, CRLF or a lone CR. A CR that is the last byte of a
 ///     push is held until the next push says whether an LF follows, unless the
 ///     push is final.
-///   - The final push ends the input. A frame still open then is cut: it is
-///     dropped, and end() reports it. Only an input with no complete frame at
-///     all is an error at the final push.
+///   - The final push ends the input. An unterminated last line (no line end
+///     after it) never completes, opens or decides a frame: it cuts the frame it
+///     belongs to. The one exception: a frame it completes that is the input's
+///     only frame is read. A frame still open at the end is cut: it is dropped,
+///     and end() reports it. Only an input with no complete frame at all is an
+///     error at the final push.
 ///   - The refs of any split of the input equal the refs of one push of the
 ///     whole input, and a scanner restored from a serialised cursor gives the
 ///     same refs as the unbroken run.

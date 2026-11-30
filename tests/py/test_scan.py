@@ -51,7 +51,7 @@ def _run(chunks: list[bytes]) -> np.ndarray:
 def _random_input(rng: random.Random) -> bytes:
     """Lines of a small alphabet, CR, CRLF or LF endings, sometimes a BOM and no
     final terminator. ``---`` only closes an open frame, so inputs mostly parse."""
-    lines = [b"a", b"b c", b"x"]  # no empty line: a CR then an empty LF line would merge into CRLF
+    lines = [b"a", b"b c", b"x", b"..."]  # no empty line: a CR then an empty LF line would merge into CRLF
     ends = [b"\n", b"\r\n", b"\r"]
     text = bytearray(b"\xef\xbb\xbf" if rng.random() < 0.25 else b"")
     count = 1 + rng.randrange(14)
@@ -186,6 +186,46 @@ def test_the_last_frame_number_cannot_wrap() -> None:
         scanner.push(b"a\n---\n", True)
     assert cast(Any, info.value).frame is None
     assert "32-bit" in str(info.value)
+
+
+def test_unterminated_last_line_completes_only_frame_and_cuts_a_later_one() -> None:
+    # T1: "---" with no newline closes the file's only frame, and cuts a second one.
+    only = scan.Scanner("lines-test")
+    rows = only.push(b"a\n---", True)
+    assert rows.shape == (1, 7)
+    assert rows[0, 1:3].tolist() == [0.0, 5.0]  # the span ends at the text
+    assert only.end() == {"dropped_tail": False, "frames": 1}
+
+    later = scan.Scanner("lines-test")
+    assert later.push(b"a\n---\nb\n---", True).shape == (1, 7)
+    assert later.end() == {"dropped_tail": True, "frames": 1}
+
+    full = scan.Scanner("lines-test")
+    assert full.push(b"a\n---\nb\n---\n", True).shape == (2, 7)
+    assert full.end() == {"dropped_tail": False, "frames": 2}
+
+
+def test_unterminated_line_never_decides_anything() -> None:
+    # "!bad" is an error with its newline; without one it is only a cut line.
+    after = scan.Scanner("lines-test")
+    assert after.push(b"a\n---\n!bad", True).shape == (1, 7)
+    assert after.end() == {"dropped_tail": True, "frames": 1}
+    with pytest.raises(FrameError) as info:
+        scan.Scanner("lines-test").push(b"a\n---\n!bad\n", True)
+    assert "bad line" in str(info.value)
+
+
+def test_held_line_is_fed_again_from_the_cursor() -> None:
+    # "..." is held until the line after it is in the window.
+    data = b"a\n...\nb\n---\n"
+    first = scan.Scanner("lines-test")
+    assert first.push(data[:7], False).shape == (0, 7)
+    assert _cursor_offset(first.cursor) == 2  # the held line's first byte
+    resumed = scan.Scanner("lines-test", first.cursor)
+    rows = resumed.push(data[2:], True)
+    assert rows.shape == (1, 7)
+    assert rows[0, 1:3].tolist() == [0.0, 12.0]
+    assert rows[0, 6] == 1.0
 
 
 def test_name_is_prepended_to_error_messages() -> None:

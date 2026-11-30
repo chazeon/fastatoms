@@ -9,7 +9,8 @@
 ///     a lone CR is not a line end. A last line without LF is a line.
 ///   - scan: LF, CRLF and a lone CR end a line. A CR that is the last byte of
 ///     the text is pending (its LF may come in the next chunk) unless `final`.
-///     An unterminated last line counts only at `final`.
+///     An unterminated last line counts only at `final`, and then
+///     unterminated_last() is true.
 ///
 /// Line i is text[begin(i), end(i)); the next line starts at next(i). The
 /// index holds offsets only, so it is valid while the text it was built from
@@ -53,6 +54,10 @@ public:
     /// text size.
     [[nodiscard]] std::size_t consumed() const noexcept { return consumed_; }
 
+    /// Scan mode, final text only: the last line is the text's unterminated tail
+    /// (no LF, CR or CRLF follows it). Always false in legacy mode.
+    [[nodiscard]] bool unterminated_last() const noexcept { return unterminated_last_; }
+
 private:
     struct Span {
         std::size_t begin;
@@ -63,6 +68,7 @@ private:
     std::string_view text_;
     std::vector<Span> spans_;
     std::size_t consumed_{0};
+    bool unterminated_last_{false};
 };
 
 }  // namespace fastatoms::util

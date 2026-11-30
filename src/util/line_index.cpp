@@ -59,6 +59,7 @@ LineIndex::LineIndex(std::string_view text, LineRule rule, bool final, bool keep
     if (final && start < size) {
         spans_.push_back({start, size, size});
         start = size;
+        unterminated_last_ = true;
     }
     consumed_ = start;
 }

@@ -268,6 +268,11 @@ FA_TEST(line_index_scan_rule) {
     FA_CHECK(scan("a\nb", false) == (std::vector<std::string>{"a"}));
     LineIndex tail("a\nb", LineRule::scan, false);
     FA_CHECK(tail.consumed() == 2);
+    // At final the unterminated tail is a line, and it is flagged as such.
+    FA_CHECK(LineIndex("a\nb", LineRule::scan, true).unterminated_last());
+    FA_CHECK(!LineIndex("a\nb\n", LineRule::scan, true).unterminated_last());
+    FA_CHECK(!LineIndex("a\nb", LineRule::scan, false).unterminated_last());
+    FA_CHECK(!LineIndex("a\nb", LineRule::legacy).unterminated_last());
     // A BOM is not stripped.
     const std::string bom = "\xEF\xBB\xBFx\ny";
     FA_CHECK(scan(bom, true) == (std::vector<std::string>{"\xEF\xBB\xBFx", "y"}));

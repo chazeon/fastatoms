@@ -110,11 +110,19 @@ constexpr std::uint32_t kLinesTestId = 1;
 /// The test machine, "lines-test": a frame is the lines up to a line that is
 /// exactly "---" (inclusive). A line starting with '!' is an error, and so is
 /// a "---" with no lines before it. A frame still open at the final push is
-/// dropped. It exercises the plumbing (partial lines, CR, errors, cursors)
-/// without a format grammar. Built only with FASTATOMS_SCAN_TEST_FORMAT.
+/// dropped. Two test-only rules exercise the plumbing: a "..." line is held
+/// until the line after it is in the window (or the input ends), and an
+/// unterminated last line never closes a frame, except that a "---" closes the
+/// file's only frame (T1). Built only with FASTATOMS_SCAN_TEST_FORMAT.
 class LinesTest final : public Machine {
 public:
-    bool line(const Line& ln, Sink& sink) override {
+    Step line(const Line& ln, Sink& sink) override {
+        if (ln.text == "...") {
+            Line next;
+            if (!sink.final() && !sink.ahead(1, next)) {
+                return Step::held;  // the next line decides it
+            }
+        }
         const bool closes = ln.text == "---";
         if (closes && !open_) {
             return sink.fail("line " + std::to_string(ln.number) +
@@ -130,18 +138,24 @@ public:
         }
         if (closes) {
             open_ = false;
-            FrameRef ref;
-            ref.span = Span{start_, ln.end};
-            ref.first_line = first_line_;
-            return sink.frame(ref);
+            return sink.frame(frame_ending_at(ln));
         }
-        return true;
+        return Step::consumed;
     }
 
-    bool finish(Sink& /*sink*/, bool& dropped_tail) override {
+    Step tail(const Line& ln, Sink& sink, bool& cut) override {
+        if (open_ && ln.text == "---" && sink.first_frame()) {
+            open_ = false;
+            return sink.frame(frame_ending_at(ln));
+        }
+        cut = true;  // the open frame, or the frame this line would start, is cut
+        return Step::consumed;
+    }
+
+    Step finish(Sink& /*sink*/, bool& dropped_tail) override {
         dropped_tail = open_;
         open_ = false;
-        return true;
+        return Step::consumed;
     }
 
     void save(Cursor& cursor) const override {
@@ -186,6 +200,14 @@ public:
     }
 
 private:
+    /// The open frame, ending after `ln`.
+    FrameRef frame_ending_at(const Line& ln) const {
+        FrameRef ref;
+        ref.span = Span{start_, ln.end};
+        ref.first_line = first_line_;
+        return ref;
+    }
+
     bool open_{false};
     std::uint64_t start_{0};
     std::uint64_t first_line_{0};
@@ -325,26 +347,49 @@ bool Scanner::advance(std::string_view bytes, bool final, std::vector<FrameRef>&
 
     const std::uint64_t base = cursor_.offset;
     const util::LineIndex lines(bytes, util::LineRule::scan, final);
-    detail::Sink sink(out, cursor_.frames, err);
-    for (std::size_t i = 0; i < lines.size(); ++i) {
-        const detail::Line line{lines[i], base + lines.begin(i), base + lines.next(i),
-                                cursor_.line + i};
-        if (!machine_->line(line, sink)) {
+    detail::Sink sink(out, cursor_.frames, err, lines, base, cursor_.line, final);
+    const std::size_t count = lines.size();
+    // Only the final push can end on an unterminated line (T1); it is fed to tail().
+    const std::size_t terminated = lines.unterminated_last() ? count - 1 : count;
+
+    // Lines are decided in order. A held line stops the push: it and the lines
+    // after it are fed again, from the cursor's offset, in the next push.
+    std::size_t done = 0;
+    for (; done < terminated; ++done) {
+        sink.seek(done);
+        const detail::Step step = machine_->line(sink.line(done), sink);
+        if (step == detail::Step::failed) {
             return false;
         }
+        if (step == detail::Step::held) {
+            if (final) {
+                sink.fail("scan: internal: a machine held a line of the final push");
+                return false;
+            }
+            break;
+        }
     }
-    cursor_.line += lines.size();
-    cursor_.offset = base + lines.consumed();
+    bool cut = false;
+    if (done == terminated && lines.unterminated_last()) {
+        sink.seek(done);
+        if (machine_->tail(sink.line(done), sink, cut) == detail::Step::failed) {
+            return false;
+        }
+        ++done;
+    }
+
+    cursor_.line += done;
+    cursor_.offset = done < count ? base + lines.begin(done) : base + lines.consumed();
     if (final) {
         bool dropped_tail = false;
-        if (!machine_->finish(sink, dropped_tail)) {
+        if (machine_->finish(sink, dropped_tail) == detail::Step::failed) {
             return false;
         }
         if (cursor_.frames == 0) {
             err = ScanError{0, "scan: no complete frame in the input"};
             return false;
         }
-        if (dropped_tail) {
+        if (dropped_tail || cut) {
             cursor_.flags |= Cursor::kDroppedTail;
         }
         cursor_.flags |= Cursor::kFinished;
