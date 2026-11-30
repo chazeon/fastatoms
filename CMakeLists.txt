@@ -74,7 +74,8 @@ set(FASTATOMS_SOURCES
     src/util/line_index.cpp
     src/io/format.cpp
     src/io/scan.cpp
-    src/io/scan_layouts.cpp)
+    src/io/scan_layouts.cpp
+    src/io/framing.cpp)
 
 set(FASTATOMS_FEATURE_DEFINES)
 if(FASTATOMS_WITH_VASP)

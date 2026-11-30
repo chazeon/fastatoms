@@ -17,6 +17,7 @@
 #include "fastatoms/core/cell.hpp"
 #include "fastatoms/core/elements.hpp"
 #include "lammps_common.hpp"
+#include "framing.hpp"
 
 namespace fastatoms::io {
 namespace {
@@ -32,24 +33,75 @@ struct FrameBox {
 
 bool is_tilt_name(std::string_view s) { return s == "xy" || s == "xz" || s == "yz"; }
 
-/// True when no line from `i` on has any token.
-bool blank_from(const util::LineIndex& lines, std::size_t i) {
-    for (; i < lines.size(); ++i) {
-        if (!fields(lines[i]).empty()) {
-            return false;
+/// Field separators of the dump grammar: spaces and tabs only (the spec's S5), so
+/// \v and \f stay in a field.
+bool is_dump_space(char c) noexcept { return c == ' ' || c == '\t'; }
+
+/// The line's fields, split on spaces and tabs.
+std::vector<std::string_view> dump_fields(std::string_view line) {
+    std::vector<std::string_view> out;
+    std::size_t i = 0;
+    while (i < line.size()) {
+        while (i < line.size() && is_dump_space(line[i])) {
+            ++i;
+        }
+        const std::size_t start = i;
+        while (i < line.size() && !is_dump_space(line[i])) {
+            ++i;
+        }
+        if (i > start) {
+            out.push_back(line.substr(start, i - start));
         }
     }
-    return true;
+    return out;
 }
 
-/// Parse "ITEM: BOX BOUNDS ..." (line index `i`) and the three lines after it.
-/// On return `i` is the last of those lines. Nullopt when the input ends first.
-/// `first_line` is the file line of index 0.
-std::optional<FrameBox> read_box(const util::LineIndex& lines, std::size_t& i,
-                                 std::size_t first_line) {
-    const auto header = fields(lines[i]);
-    std::vector<std::string_view> tail(header.begin() + std::min<std::size_t>(3, header.size()),
-                                       header.end());
+/// The fields after "ITEM:" on an ITEM: line (the block name is the first), or
+/// nullopt for any other line. The spaces and tabs around the colon are optional,
+/// so "ITEM:ATOMS" and "ITEM: ATOMS" are the same block (the spec's dumpHeader).
+std::optional<std::vector<std::string_view>> item_tokens(std::string_view line) {
+    while (!line.empty() && is_dump_space(line.front())) {
+        line.remove_prefix(1);
+    }
+    while (!line.empty() && is_dump_space(line.back())) {
+        line.remove_suffix(1);
+    }
+    if (line.substr(0, 5) != "ITEM:") {
+        return std::nullopt;
+    }
+    return dump_fields(line.substr(5));
+}
+
+/// A token that is one run of digits: the spec's integer (no sign, no exponent).
+bool is_digits(std::string_view token) {
+    return !token.empty() && std::all_of(token.begin(), token.end(), [](char c) {
+               return c >= '0' && c <= '9';
+           });
+}
+
+/// The integer of a digits-only token. Throws, naming the line, when it does not fit.
+std::int64_t parse_digits(std::string_view token, std::size_t line_number) {
+    std::int64_t value = 0;
+    if (!is_digits(token) || !try_parse_int(token, value)) {
+        line_error(line_number, "expected an integer, got '" + std::string(token) + "'");
+    }
+    return value;
+}
+
+/// Marks the last frame of a dump whose trailing frame was cut and dropped.
+void mark_truncated(Atoms& atoms) {
+    Value::Map info = atoms.info().as_map();
+    info.emplace_back("truncated", Value(true));
+    atoms.set_info(Value(std::move(info)));
+}
+
+/// The box of the BOX BOUNDS block at line index `i` (its ITEM: line), whose
+/// arguments are `tail`. Its three rows are the next three non-blank lines, and
+/// `i` is left at the last of them. Another ITEM: line before the third row is
+/// an error (the spec's BOX rule). `first_line` is the file line of index 0.
+FrameBox read_box(const util::LineIndex& lines, std::size_t& i, std::size_t first_line,
+                  const std::vector<std::string_view>& tail) {
+    const std::size_t item = i;
     FrameBox box;
     if (tail.size() >= 3) {
         const std::size_t k = tail.size() - 3;
@@ -61,18 +113,22 @@ std::optional<FrameBox> read_box(const util::LineIndex& lines, std::size_t& i,
 
     std::vector<std::vector<std::string_view>> rows;
     std::vector<std::size_t> row_lines;
+    std::size_t at = item;
     for (std::size_t r = 0; r < 3; ++r) {
-        // Blank lines do not count as rows; running out of input is EOF.
-        while (i + 1 < lines.size() && fields(lines[i + 1]).empty()) {
-            ++i;
+        std::size_t j = at + 1;
+        while (j < lines.size() && dump_fields(lines[j]).empty()) {
+            ++j;
         }
-        if (i + 1 >= lines.size()) {
-            return std::nullopt;
+        if (j >= lines.size() || item_tokens(lines[j])) {
+            line_error(first_line + item, "frame has a BOX BOUNDS block with " +
+                                              std::to_string(r) + " lines, but it needs 3");
         }
-        ++i;
-        rows.push_back(fields(lines[i]));
-        row_lines.push_back(first_line + i);
+        rows.push_back(dump_fields(lines[j]));
+        row_lines.push_back(first_line + j);
+        at = j;
     }
+    i = at;
+
 
     const bool general = tail.size() >= 2 && tail[0] == "abc" && tail[1] == "origin";
     if (general) {
@@ -142,124 +198,14 @@ std::optional<FrameBox> read_box(const util::LineIndex& lines, std::size_t& i,
     return box;
 }
 
-/// The end of the frame whose ITEM: TIMESTEP line is `start`: the first line
-/// after it, which is the next ITEM: TIMESTEP line or the line count. It walks
-/// the blocks as the frame parser reads them (blank lines, the rows a block
-/// takes, the three BOX BOUNDS rows), so the frame holds exactly the lines the
-/// parser reads. A line where the parser would throw, or a cut at the end of the
-/// input, runs the span to the end of the input, so every check the parser makes
-/// on the remaining lines sees what it would see on the whole text.
-std::size_t frame_span(const util::LineIndex& lines, std::size_t start) {
-    const std::size_t size = lines.size();
-    bool have_natoms = false;
-    bool have_box_block = false;
-    bool have_atoms = false;
-    std::int64_t natoms = -1;
-
-    // The TIMESTEP value: the first non-blank line after the header.
-    std::size_t i = start + 1;
-    while (i < size && fields(lines[i]).empty()) {
-        ++i;
-    }
-    if (i >= size) {
-        return size;
-    }
-    ++i;
-
-    while (i < size) {
-        const auto f = fields(lines[i]);
-        if (f.empty() || f[0] != "ITEM:") {
-            ++i;  // blank, or stray text between blocks
-            continue;
-        }
-        const std::string_view item = f.size() > 1 ? f[1] : std::string_view{};
-        if (item == "TIMESTEP") {
-            return i;  // the next frame
-        }
-        if (item == "NUMBER" && f.size() > 2 && f[2] == "OF") {
-            if (have_natoms) {
-                return size;
-            }
-            have_natoms = true;
-            ++i;
-            while (i < size && fields(lines[i]).empty()) {
-                ++i;
-            }
-            if (i >= size) {
-                return size;
-            }
-            std::int64_t value = 0;
-            if (!try_parse_int(fields(lines[i]).front(), value) || value < 0) {
-                return size;
-            }
-            natoms = value;
-            ++i;
-        } else if (item == "BOX" && f.size() > 2 && f[2] == "BOUNDS") {
-            if (have_box_block) {
-                return size;
-            }
-            have_box_block = true;
-            // The three rows after the header, blank lines skipped.
-            std::size_t row = i;
-            for (int r = 0; r < 3; ++r) {
-                while (row + 1 < size && fields(lines[row + 1]).empty()) {
-                    ++row;
-                }
-                if (row + 1 >= size) {
-                    return size;
-                }
-                ++row;
-            }
-            i = row + 1;
-        } else if (item == "ATOMS") {
-            if (natoms < 0 || have_atoms) {
-                return size;
-            }
-            const std::size_t names = f.size() > 2 ? f.size() - 2 : 0;
-            if (static_cast<std::uint64_t>(natoms) > size - (i + 1)) {
-                return size;
-            }
-            const auto want = static_cast<std::size_t>(natoms);
-            ++i;
-            std::size_t read = 0;
-            while (read < want) {
-                if (i >= size) {
-                    return size;
-                }
-                const auto row = fields(lines[i]);
-                ++i;
-                if (row.empty()) {
-                    continue;
-                }
-                if (row.size() != names) {
-                    // A short row at the end of the input is a cut, and any other
-                    // bad row an error: the parser decides, on the rest of the input.
-                    return size;
-                }
-                ++read;
-            }
-            have_atoms = true;
-        } else {
-            ++i;  // an unknown ITEM block, or TIME and UNITS
-        }
-    }
-    return size;
-}
-
-/// Parse one frame from `frame`, whose first line (the ITEM: TIMESTEP line) is
-/// file line `first_line`. `ends_input` says the frame runs to the end of the
-/// input: a frame that ends there without its ITEM: ATOMS block is cut short,
-/// not missing a block. Its lines are indexed as the whole text's are, so the
-/// counts of remaining lines agree with the whole-text reader.
-///
-/// Nullopt when the input ends inside the frame before its ITEM: ATOMS block
-/// is complete: a truncated frame, which the caller drops. `cut_line` then names
-/// the last ITEM: line reached.
-std::optional<Atoms> parse_frame(std::string_view frame, std::size_t first_line, bool ends_input,
-                                 const LammpsDumpReadOptions& options, std::size_t& cut_line) {
-    const util::LineIndex lines = ends_input ? lammps_lines(frame) : util::LineIndex(frame);
-    std::size_t i = 0;
-    const std::size_t start_line = first_line;
+/// Parses one frame: `lines` holds its lines from the ITEM: TIMESTEP line (index 0)
+/// through the line that completes it, as the scanner gives them. `first_line` is
+/// index 0's file line, for messages. The blocks are read in the order they come:
+/// the TIMESTEP and NUMBER OF ATOMS values are the next non-blank line, the BOX
+/// BOUNDS rows are the next three non-blank lines, and the ATOMS rows are the next
+/// NUMBER OF ATOMS non-blank lines. Other blocks, and stray text, are skipped.
+Atoms parse_frame(const util::LineIndex& lines, std::size_t first_line,
+                  const LammpsDumpReadOptions& options) {
     std::int64_t timestep = 0;
     std::int64_t natoms = -1;
     std::optional<FrameBox> box;
@@ -269,73 +215,57 @@ std::optional<Atoms> parse_frame(std::string_view frame, std::size_t first_line,
     bool have_atoms = false;
     bool have_natoms = false;
     bool have_box_block = false;
-    bool started = false;
-    std::size_t item_line = start_line;  // the last ITEM: line, for error messages
+    const std::size_t start_line = first_line;
 
-    // The input ends inside this frame: report the last block it reached.
-    const auto cut = [&]() -> std::optional<Atoms> {
-        cut_line = item_line;
-        return std::nullopt;
-    };
-
-    // Skip blank lines; false at the end of input.
-    const auto skip_blank = [&]() {
-        while (i < lines.size() && fields(lines[i]).empty()) {
-            ++i;
+    // The first non-blank line from `from` on, or the line count.
+    const auto next_nonblank = [&lines](std::size_t from) {
+        std::size_t j = from;
+        while (j < lines.size() && dump_fields(lines[j]).empty()) {
+            ++j;
         }
-        return i < lines.size();
+        return j;
+    };
+    // The single digits-only field of the value line after a block's ITEM: line.
+    const auto value_after = [&](std::size_t item, const char* what) {
+        const std::size_t value = next_nonblank(item + 1);
+        const auto f = value < lines.size() ? dump_fields(lines[value]) : std::vector<std::string_view>{};
+        if (f.size() != 1 || !is_digits(f[0])) {
+            line_error(first_line + item, std::string("ITEM: ") + what + " block has no " +
+                                              (what[0] == 'T' ? "number" : "count"));
+        }
+        return std::pair<std::size_t, std::int64_t>{value, parse_digits(f[0], first_line + value)};
     };
 
+    std::size_t i = 0;
     while (i < lines.size()) {
+        const auto item = item_tokens(lines[i]);
+        if (!item) {
+            ++i;  // a blank line, or stray text between blocks
+            continue;
+        }
+        const std::vector<std::string_view>& t = *item;
         const std::size_t lineno = first_line + i;
-        const auto f = fields(lines[i]);
-        if (f.empty()) {
-            ++i;
-            continue;
-        }
-        if (f[0] != "ITEM:") {
-            ++i;  // stray text between blocks
-            continue;
-        }
-        const std::string_view item = f.size() > 1 ? f[1] : std::string_view{};
-        item_line = lineno;
-        if (item == "TIMESTEP") {
-            if (started) {
-                break;  // next frame
-            }
-            started = true;
-            ++i;
-            if (!skip_blank()) {
-                return cut();
-            }
-            timestep = parse_int(fields(lines[i]).front(), first_line + i);
-            ++i;
-        } else if (item == "NUMBER" && f.size() > 2 && f[2] == "OF") {
+        if (!t.empty() && t[0] == "TIMESTEP") {
+            const auto [value, step] = value_after(i, "TIMESTEP");
+            timestep = step;
+            i = value + 1;
+        } else if (t.size() >= 2 && t[0] == "NUMBER" && t[1] == "OF") {
             if (have_natoms) {
                 line_error(lineno, "repeated ITEM: NUMBER OF ATOMS in one frame");
             }
             have_natoms = true;
-            ++i;
-            if (!skip_blank()) {
-                return cut();
-            }
-            natoms = parse_int(fields(lines[i]).front(), first_line + i);
-            if (natoms < 0) {
-                line_error(first_line + i, "NUMBER OF ATOMS is negative");
-            }
-            ++i;
-        } else if (item == "BOX" && f.size() > 2 && f[2] == "BOUNDS") {
+            const auto [value, count] = value_after(i, "NUMBER OF ATOMS");
+            natoms = count;
+            i = value + 1;
+        } else if (t.size() >= 2 && t[0] == "BOX" && t[1] == "BOUNDS") {
             if (have_box_block) {
                 line_error(lineno, "repeated ITEM: BOX BOUNDS in one frame");
             }
             have_box_block = true;
-            auto parsed = read_box(lines, i, first_line);
-            if (!parsed) {
-                return cut();
-            }
-            box = *parsed;
+            const std::vector<std::string_view> tail(t.begin() + 2, t.end());
+            box = read_box(lines, i, first_line, tail);
             ++i;
-        } else if (item == "ATOMS") {
+        } else if (!t.empty() && t[0] == "ATOMS") {
             if (natoms < 0) {
                 line_error(lineno, "ITEM: ATOMS before NUMBER OF ATOMS");
             }
@@ -343,38 +273,25 @@ std::optional<Atoms> parse_frame(std::string_view frame, std::size_t first_line,
                 line_error(lineno, "repeated ITEM: ATOMS block in one frame");
             }
             names.clear();
-            for (std::size_t k = 2; k < f.size(); ++k) {
-                names.emplace_back(f[k]);
+            for (std::size_t k = 1; k < t.size(); ++k) {
+                names.emplace_back(t[k]);
             }
-            // Every row takes a line, so a count above the lines left cannot
-            // be finished: the input ends inside this frame. Checked as 64-bit
-            // before any narrowing to size_t.
-            if (static_cast<std::uint64_t>(natoms) > lines.size() - (i + 1)) {
-                return cut();
-            }
-            const auto want = static_cast<std::size_t>(natoms);
-            // Rows are appended only once validated, so memory follows the
-            // input actually read, never the header's shape alone.
             columns.assign(names.size(), std::vector<std::string_view>{});
             row_lines.clear();
+            const auto want = static_cast<std::size_t>(natoms);
             ++i;
             std::size_t read = 0;
             while (read < want) {
-                if (i >= lines.size()) {
-                    return cut();
+                if (i >= lines.size() || item_tokens(lines[i])) {
+                    line_error(lineno, "ITEM: ATOMS block has fewer rows than NUMBER OF ATOMS declares");
                 }
-                const auto row = fields(lines[i]);
+                const auto row = dump_fields(lines[i]);
                 const std::size_t row_line = first_line + i;
                 ++i;
                 if (row.empty()) {
                     continue;
                 }
                 if (row.size() != names.size()) {
-                    // A short last line is a row cut off by EOF; anything else is malformed.
-                    // Only a frame that ends the input can see that EOF.
-                    if (row.size() < names.size() && ends_input && blank_from(lines, i)) {
-                        return cut();
-                    }
                     line_error(row_line, "expected " + std::to_string(names.size()) +
                                              " columns, got " + std::to_string(row.size()));
                 }
@@ -386,19 +303,17 @@ std::optional<Atoms> parse_frame(std::string_view frame, std::size_t first_line,
             }
             have_atoms = true;
         } else {
-            ++i;  // unknown ITEM block
+            ++i;  // TIME, UNITS and other blocks: their body is skipped
         }
     }
 
     if (!have_atoms) {
-        if (ends_input) {
-            return cut();
-        }
         line_error(start_line, "frame has no ITEM: ATOMS block");
     }
     if (!box) {
         line_error(start_line, "frame has no ITEM: BOX BOUNDS block");
     }
+
 
     const auto n = static_cast<std::size_t>(natoms);
     for (const auto& column : columns) {
@@ -645,88 +560,75 @@ std::optional<Atoms> parse_frame(std::string_view frame, std::size_t first_line,
     return atoms;
 }
 
-}  // namespace
 
-/// Whether a line is an "ITEM: TIMESTEP" line, as parse_frame reads it. The
-/// quick test on the word spares the token split on most lines.
-bool is_timestep_line(std::string_view line) {
-    if (line.find("TIMESTEP") == std::string_view::npos) {
-        return false;
-    }
-    const auto f = fields(line);
-    return f.size() >= 2 && f[0] == "ITEM:" && f[1] == "TIMESTEP";
-}
+}  // namespace
 
 Atoms read_lammps_dump_frame(std::string_view frame, [[maybe_unused]] std::string_view header,
                              const LammpsDumpReadOptions& options, std::uint64_t first_line) {
-    // As read_lammps_dump: a BOM at the start of the file is not part of the first line.
+    // A BOM at the start of the file is not text (the scanner skips it).
     if (first_line == 1) {
         frame = strip_bom(frame);
     }
     if (frame.empty()) {
         throw FormatError("LAMMPS dump: the frame is empty");
     }
-    // The span is one frame: it starts at its TIMESTEP line and holds no other.
-    const util::LineIndex lines = lammps_lines(frame);
+    const util::LineIndex lines(frame, util::LineRule::scan);
     const auto base = static_cast<std::size_t>(first_line);
-    if (lines.empty() || !is_timestep_line(lines[0])) {
-        line_error(base, "the frame does not start with ITEM: TIMESTEP");
+    std::optional<std::vector<std::string_view>> first;
+    if (lines.size() > 0) {
+        first = item_tokens(lines[0]);
     }
-    // The frame is the whole input here: its end is the end of the input. The
-    // parse runs first, so a frame that is malformed reports its own fault; a
-    // second TIMESTEP can only be seen once the frame parses (parse_frame stops
-    // at it, and the spans of a legacy reader run past it).
-    std::size_t cut_line = 0;
-    auto atoms = parse_frame(frame, base, true, options, cut_line);
-    if (!atoms) {
-        line_error(cut_line, "truncated frame: the input ends before its atom rows are complete");
+    // A frame opens at TIMESTEP, or at a TIME or UNITS block that comes before it.
+    if (!first || first->empty() ||
+        ((*first)[0] != "TIMESTEP" && (*first)[0] != "TIME" && (*first)[0] != "UNITS")) {
+        line_error(base, "the frame does not start with ITEM: TIMESTEP, TIME or UNITS");
     }
-    for (std::size_t i = 1; i < lines.size(); ++i) {
-        if (is_timestep_line(lines[i])) {
-            line_error(base + i, "the span holds more than one frame: a second ITEM: TIMESTEP");
+    // The frame's own faults are reported first; a second ITEM: TIMESTEP in the span
+    // is an error after that, since it is not a frame of this span.
+    Atoms atoms = parse_frame(lines, base, options);
+    bool seen_timestep = false;
+    for (std::size_t i = 0; i < lines.size(); ++i) {
+        const auto item = item_tokens(lines[i]);
+        if (item && !item->empty() && (*item)[0] == "TIMESTEP") {
+            if (seen_timestep) {
+                line_error(base + i, "the span holds more than one frame: a second ITEM: TIMESTEP");
+            }
+            seen_timestep = true;
         }
     }
-    return std::move(*atoms);
+    return atoms;
 }
 
+namespace detail {
+
+Atoms read_lammps_dump_ref(std::string_view text, const scan::FrameRef& ref,
+                           const LammpsDumpReadOptions& options) {
+    return read_lammps_dump_frame(span_text(text, ref.span), {}, options, ref.first_line);
+}
+
+Atoms read_lammps_dump_at(std::string_view text, const LammpsDumpReadOptions& options,
+                          std::int64_t index) {
+    const Framing framed = scan_frames(text, "lammps-dump", "LAMMPS dump: ");
+    const std::size_t k = resolve_index(framed.refs.size(), index);
+    Atoms atoms = read_lammps_dump_ref(text, framed.refs[k], options);
+    if (framed.dropped_tail && k + 1 == framed.refs.size()) {
+        mark_truncated(atoms);
+    }
+    return atoms;
+}
+
+}  // namespace detail
+
 std::vector<Atoms> read_lammps_dump(std::string_view text, const LammpsDumpReadOptions& options) {
-    text = strip_bom(text);
-    const util::LineIndex lines = lammps_lines(text);
+    const detail::Framing framed = detail::scan_frames(text, "lammps-dump", "LAMMPS dump: ");
     std::vector<Atoms> frames;
-    bool saw_timestep = false;
-    std::optional<std::size_t> cut_line;  // 1-based line where a frame was cut short
-    std::size_t i = 0;
-    while (i < lines.size()) {
-        const auto f = fields(lines[i]);
-        if (f.size() >= 2 && f[0] == "ITEM:" && f[1] == "TIMESTEP") {
-            saw_timestep = true;
-            const std::size_t end = frame_span(lines, i);
-            const bool ends_input = end == lines.size();
-            const std::size_t begin = lines.begin(i);
-            const std::string_view frame = text.substr(begin, lines.next(end - 1) - begin);
-            std::size_t where = i + 1;
-            auto parsed = parse_frame(frame, i + 1, ends_input, options, where);
-            if (!parsed) {
-                cut_line = where;  // the input ends inside this frame
-                break;
-            }
-            frames.push_back(std::move(*parsed));
-            i = end;
-        } else {
-            ++i;
-        }
+    frames.reserve(framed.refs.size());
+    for (const scan::FrameRef& ref : framed.refs) {
+        frames.push_back(detail::read_lammps_dump_ref(text, ref, options));
     }
-    if (!saw_timestep) {
-        throw FormatError("LAMMPS dump: no 'ITEM: TIMESTEP' block found");
-    }
-    if (cut_line) {
-        if (frames.empty()) {
-            line_error(*cut_line, "truncated frame: the input ends before its atom rows are complete");
-        }
-        // A truncated last frame is dropped; the last complete one is marked.
-        Value::Map info = frames.back().info().as_map();
-        info.emplace_back("truncated", Value(true));
-        frames.back().set_info(Value(std::move(info)));
+    // A truncated last frame is dropped; the last complete one is marked.
+    if (framed.dropped_tail && !frames.empty()) {
+        mark_truncated(frames.back());
     }
     return frames;
 }

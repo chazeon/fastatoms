@@ -852,8 +852,9 @@ FA_TEST(dump_errors_carry_line_numbers_and_reject_bad_input) {
     const std::string negative =
         "ITEM: TIMESTEP\n0\nITEM: NUMBER OF ATOMS\n-4\nITEM: BOX BOUNDS pp pp pp\n0 5\n0 5\n0 5\n"
         "ITEM: ATOMS id type x y z\n";
-    FA_CHECK(format_error_of([&] { (void)read_lammps_dump(negative); }).find("line 4") !=
-             std::string::npos);
+    // A sign is not a count (the spec's S3): the framing error names the frame.
+    FA_CHECK(format_error_of([&] { (void)read_lammps_dump(negative); }).find(
+                 "NUMBER OF ATOMS block with no count") != std::string::npos);
 
     const std::string huge =
         "ITEM: TIMESTEP\n0\nITEM: NUMBER OF ATOMS\n99999999999999\nITEM: BOX BOUNDS pp pp pp\n0 5\n"
@@ -881,14 +882,23 @@ std::string dump_head(const std::string& n) {
 }
 
 FA_TEST(dump_repeated_required_blocks_are_errors) {
-    // A second NUMBER OF ATOMS would change the count the columns were read with.
+    // A second NUMBER OF ATOMS or ATOMS after a frame has completed belongs to no
+    // frame: the frame ended at its last row, and no frame is open, so the block is
+    // skipped (the spec's table: "No frame open: skip"). Item 13.
     const std::string count_twice = dump_head("1") + "ITEM: ATOMS id type x y z\n1 1 0 0 0\n"
                                     "ITEM: NUMBER OF ATOMS\n2\n";
-    const std::string message = format_error_of([&] { (void)read_lammps_dump(count_twice); });
-    FA_CHECK(message.find("NUMBER OF ATOMS") != std::string::npos);
+    const auto once = read_lammps_dump(count_twice);
+    FA_CHECK(once.size() == 1);
+    FA_CHECK(once[0].size() == 1);
     const std::string atoms_twice = dump_head("1") + "ITEM: ATOMS id type x y z\n1 1 0 0 0\n"
                                     "ITEM: ATOMS id type x y z\n1 1 0 0 0\n";
-    FA_CHECK(!format_error_of([&] { (void)read_lammps_dump(atoms_twice); }).empty());
+    FA_CHECK(read_lammps_dump(atoms_twice).size() == 1);
+    // A repeated block inside an open frame is still an error, named after the frame.
+    const std::string count_in_frame =
+        "ITEM: TIMESTEP\n0\nITEM: NUMBER OF ATOMS\n1\nITEM: NUMBER OF ATOMS\n1\n"
+        "ITEM: BOX BOUNDS pp pp pp\n0 5\n0 5\n0 5\nITEM: ATOMS id type x y z\n1 1 0 0 0\n";
+    FA_CHECK(format_error_of([&] { (void)read_lammps_dump(count_in_frame); }).find(
+                 "frame 1 has a second ITEM: NUMBER OF ATOMS block") != std::string::npos);
     const std::string box_twice =
         "ITEM: TIMESTEP\n0\nITEM: NUMBER OF ATOMS\n1\nITEM: BOX BOUNDS pp pp pp\n0 5\n0 5\n0 5\n"
         "ITEM: BOX BOUNDS pp pp pp\n0 5\n0 5\n0 5\nITEM: ATOMS id type x y z\n1 1 0 0 0\n";

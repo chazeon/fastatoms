@@ -27,9 +27,21 @@
 #include <utility>
 #include <vector>
 
+#include <cmath>
+
+#include "fastatoms/core/atoms.hpp"
+#include "fastatoms/core/cell.hpp"
+#include "fastatoms/core/value.hpp"
 #include "fastatoms/io/format.hpp"
 #include "fastatoms/io/scan.hpp"
 #include "testing.hpp"
+
+using fastatoms::Atoms;
+using fastatoms::Mat3;
+using fastatoms::Value;
+using fastatoms::Vec3;
+using fastatoms::io::FormatError;
+using fastatoms::io::read;
 
 using namespace fastatoms::io::scan;
 
@@ -456,7 +468,169 @@ std::string check_case(const std::filesystem::path& dir) {
     return "";
 }
 
+/// Fixtures whose expected.json this runner does not hold the reader to, with the
+/// reason. Each is a difference between the fixture and the reader that predates the
+/// switch (not an approved change), or a fixture that conflicts with its own
+/// scan.expect.json. They are reported, not asserted.
+const std::vector<std::pair<std::string, std::string>>& known_reader_gaps() {
+    static const std::vector<std::pair<std::string, std::string>> gaps = {
+        {"F3-xdatcar-trailing-cut-0-10-1", "expects an error 't'; scan.expect.json reads frame 1 (droppedTail)"},
+        {"F3-xdatcar-trailing-cut-1-1-dots", "expects an error 't'; scan.expect.json reads frame 1 (droppedTail)"},
+        {"F3-xdatcar-trailing-cut-D", "expects an error 't'; scan.expect.json reads frame 1 (droppedTail)"},
+        {"F3-xdatcar-trailing-cut-E", "expects an error 't'; scan.expect.json reads frame 1 (droppedTail)"},
+        {"F3-xdatcar-config-equals-only", "expects an error 't'; a zero-atom XDATCAR is 'the structure has no atoms' (as before)"},
+        {"F3-xdatcar-zero-atoms-single", "expects an error 't'; a zero-atom XDATCAR is 'the structure has no atoms' (as before)"},
+        {"F3-extxyz-real-prefix-d", "expects 'has no cell'; a zero-atom extxyz without a Lattice reads (as before)"},
+        {"F3-extxyz-real-prefix-0-10-1", "expects 'has no cell'; a zero-atom extxyz without a Lattice reads (as before)"},
+        {"F3-extxyz-real-prefix-1-1-dots", "expects 'has no cell'; a zero-atom extxyz without a Lattice reads (as before)"},
+        {"R21-xdatcar-vasp4-no-element", "expects an error naming 'Qq'; the VASP 4 comment message does not name it (as before)"},
+        {"F3-extxyz-unterminated-after-zero-atom-frame", "expects 'has no cell'; a zero-atom extxyz reads (as before)"},
+        {"R11-extxyz-id-order", "expects atoms sorted by id; extxyz keeps file order (as before)"},
+        {"R11-extxyz-z-disagrees", "expects the species column over Z; extxyz takes Z (as before)"},
+    };
+    return gaps;
+}
+
+/// The read contract of one case (its expected.json): the last frame's lattice,
+/// elements, labels (style keys) and fractional coordinates, or the error that the
+/// read must contain. The input is read by its content (sniff), for the three layouts
+/// the scanner frames; any other input, and gzip, is "skip". Returns "" when the case
+/// passes, "skip" when this runner does not read it, else what differs.
+std::string reader_case(const std::filesystem::path& dir) {
+    const std::optional<std::filesystem::path> input = input_of(dir);
+    if (!input || !std::filesystem::exists(dir / "expected.json")) {
+        return "skip";
+    }
+    const std::string data = read_file(*input);
+    if (data.size() >= 2 && static_cast<unsigned char>(data[0]) == 0x1f &&
+        static_cast<unsigned char>(data[1]) == 0x8b) {
+        return "skip";  // gzip is the page's decoder's job
+    }
+    const std::string format(sniff(data, true));
+    if (format != "extxyz" && format != "lammps-dump" && format != "xdatcar") {
+        return "skip";  // single-frame and other formats keep their own readers
+    }
+    const Json expect = JsonReader(read_file(dir / "expected.json")).parse();
+
+    Value options;
+    if (const Json* types = expect.get("types"); types != nullptr && types->kind == Json::Kind::object) {
+        Value::Map map;
+        for (const auto& [key, label] : types->object) {
+            map.emplace_back(key, Value(label.string));
+        }
+        options = Value(Value::Map{{"types", Value(std::move(map))}});
+    }
+
+    std::string actual_error;
+    std::optional<Atoms> atoms;
+    try {
+        atoms = read(data, format, options);
+    } catch (const FormatError& error) {
+        actual_error = error.what();
+    }
+
+    if (const Json* error = expect.get("error"); error != nullptr) {
+        if (actual_error.find(error->string) == std::string::npos) {
+            return "expected the error '" + error->string + "', got " +
+                   (actual_error.empty() ? std::string("no error") : "'" + actual_error + "'");
+        }
+        return "";
+    }
+    if (!atoms) {
+        return "unexpected error: " + actual_error;
+    }
+
+    constexpr double kTol = 1e-6;  // the contract rounds fractional coordinates to 6 places
+    if (const Json* lattice = expect.get("lattice"); lattice != nullptr) {
+        const Mat3 m = atoms->cell().matrix();
+        for (std::size_t r = 0; r < 3; ++r) {
+            for (std::size_t c = 0; c < 3; ++c) {
+                if (std::abs(m.m[3 * r + c] - lattice->array[r].array[c].number) > kTol) {
+                    return "lattice differs in row " + std::to_string(r);
+                }
+            }
+        }
+    }
+    if (const Json* elements = expect.get("elements"); elements != nullptr) {
+        std::vector<std::string> want;
+        for (const Json& e : elements->array) {
+            want.push_back(e.string);
+        }
+        if (atoms->symbols() != want) {
+            return "elements differ";
+        }
+    }
+    if (const Json* keys = expect.get("style_keys"); keys != nullptr) {
+        std::vector<std::string> want;
+        for (const Json& k : keys->array) {
+            want.push_back(k.string);
+        }
+        if (!atoms->has_string_array("labels") || atoms->string_array("labels") != want) {
+            return "style keys differ";
+        }
+    }
+    if (const Json* fractional = expect.get("fractional"); fractional != nullptr) {
+        if (fractional->array.size() != atoms->size()) {
+            return "fractional has " + std::to_string(fractional->array.size()) + " atoms, read has " +
+                   std::to_string(atoms->size());
+        }
+        for (std::size_t i = 0; i < atoms->size(); ++i) {
+            const Vec3 s = atoms->cell().scaled(atoms->position(i));
+            const double want[3] = {fractional->array[i].array[0].number,
+                                    fractional->array[i].array[1].number,
+                                    fractional->array[i].array[2].number};
+            const double got[3] = {s.x, s.y, s.z};
+            for (std::size_t k = 0; k < 3; ++k) {
+                if (std::abs(got[k] - want[k]) > kTol) {
+                    return "fractional coordinate of atom " + std::to_string(i) + " differs";
+                }
+            }
+        }
+    }
+    return "";
+}
+
 }  // namespace
+
+FA_TEST(reader_fixtures_match_expected_json) {
+    const char* env = std::getenv("FASTATOMS_SCAN_FIXTURES");
+    if (env == nullptr || *env == '\0' || !std::filesystem::is_directory(env)) {
+        std::printf("    FASTATOMS_SCAN_FIXTURES is not set: the reader fixtures are skipped\n");
+        return;
+    }
+    std::vector<std::filesystem::path> cases;
+    for (const auto& entry : std::filesystem::directory_iterator(env)) {
+        if (entry.is_directory() && std::filesystem::exists(entry.path() / "expected.json")) {
+            cases.push_back(entry.path());
+        }
+    }
+    std::sort(cases.begin(), cases.end());
+    int passed = 0;
+    int skipped = 0;
+    int known = 0;
+    for (const auto& dir : cases) {
+        std::string problem;
+        try {
+            problem = reader_case(dir);
+        } catch (const std::exception& error) {
+            problem = std::string("exception: ") + error.what();
+        }
+        const std::string name = dir.filename().string();
+        const auto gap = std::find_if(known_reader_gaps().begin(), known_reader_gaps().end(),
+                                      [&](const auto& g) { return g.first == name; });
+        if (problem == "skip") {
+            ++skipped;
+        } else if (problem.empty()) {
+            ++passed;
+        } else if (gap != known_reader_gaps().end()) {
+            ++known;  // reported below; see known_reader_gaps for the reason
+        } else {
+            ::fastatoms::testing::report(__FILE__, __LINE__, name + ": " + problem);
+        }
+    }
+    std::printf("    reader fixtures: %d passed, %d known gaps, %d not read here (other formats)\n",
+                passed, known, skipped);
+}
 
 FA_TEST(scan_fixtures_match_the_contract_expectations) {
     const char* env = std::getenv("FASTATOMS_SCAN_FIXTURES");

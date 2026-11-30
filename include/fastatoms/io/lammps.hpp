@@ -73,11 +73,12 @@ struct LammpsDumpReadOptions {
 [[nodiscard]] std::vector<Atoms> read_lammps_dump(std::string_view text,
                                                   const LammpsDumpReadOptions& options = {});
 
-/// One dump frame. `frame` starts at its ITEM: TIMESTEP line and runs through
-/// its last line; `first_line` is that line's 1-based number in the file. A frame
-/// cut short is an error here (the whole-text reader drops it). `header` is
-/// unused for dumps and is passed empty. `frame` must hold exactly one frame: a
-/// second ITEM: TIMESTEP line is a FormatError, as is a frame not starting with one.
+/// One dump frame. `frame` starts at its first block, ITEM: TIMESTEP (or ITEM:
+/// TIME or ITEM: UNITS before it), and runs through the line that completes it;
+/// `first_line` is that line's 1-based number in the file. A frame cut short is
+/// an error here (the whole-text reader drops it). `header` is unused for dumps
+/// and is passed empty. `frame` must hold exactly one frame: a second ITEM:
+/// TIMESTEP line is a FormatError, as is a frame not starting with a block of that kind.
 /// A BOM at the start of a frame that starts the file (first_line 1) is skipped.
 /// \throws FormatError as read_lammps_dump does for the same frame.
 [[nodiscard]] Atoms read_lammps_dump_frame(std::string_view frame, std::string_view header,

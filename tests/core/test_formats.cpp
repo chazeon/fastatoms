@@ -66,9 +66,11 @@ FA_TEST(guess_format_content_and_precedence) {
     if (have("extxyz")) {
         FA_CHECK(guess_format("", xyz) == "extxyz");
         FA_CHECK(guess_format("", "2\n# c\n  H 0 0 0 1\n") == "extxyz");
-        // An unknown label, or a non-numeric coordinate, is not XYZ.
-        FA_CHECK(guess_format("", "1\n\nQq 0 0 0\n").empty());
-        FA_CHECK(guess_format("", "1\n\nH 0 x 0\n").empty());
+        // Content is sniffed by the scanner (the spec's "Format by content"): a count
+        // line and a comment line make extended XYZ. Whether the rows parse is the
+        // reader's business, not the guess's.
+        FA_CHECK(guess_format("", "1\n\nQq 0 0 0\n") == "extxyz");
+        FA_CHECK(guess_format("", "1\n\nH 0 x 0\n") == "extxyz");
         // A named file with an unknown extension is not sniffed, as in ASE.
         FA_CHECK(guess_format("notes.txt", xyz).empty());
         FA_CHECK(guess_format("traj.xyz", xyz) == "extxyz");

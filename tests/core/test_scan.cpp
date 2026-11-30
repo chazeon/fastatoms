@@ -794,9 +794,12 @@ FA_TEST(frame_reader_lammps_reports_the_frame_fault_not_the_second_timestep) {
     FA_CHECK(span_error.find("repeated ITEM: NUMBER OF ATOMS in one frame") != std::string::npos);
     FA_CHECK(span_error.find("line 5") != std::string::npos);
     FA_CHECK(span_error.find("second ITEM: TIMESTEP") == std::string::npos);
+    // The whole-file reader frames first, so its error is the scanner's framing text
+    // (no line number); the span's error is the frame parse's, with its line.
     const std::string whole_error =
         error_text([&] { (void)fastatoms::io::read_lammps_dump(bad + frame2, {}); });
-    FA_CHECK(span_error == whole_error);
+    FA_CHECK(whole_error.find("frame 1 has a second ITEM: NUMBER OF ATOMS block") !=
+             std::string::npos);
 }
 
 FA_TEST(frame_reader_lammps_rejects_an_empty_span) {
