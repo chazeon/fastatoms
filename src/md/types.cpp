@@ -2,7 +2,9 @@
 #include "fastatoms/md/types.hpp"
 
 #include <cmath>
+#include <cstddef>
 #include <sstream>
+#include <string_view>
 
 #include "fastatoms/calculators/calculator.hpp"
 

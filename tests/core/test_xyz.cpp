@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -280,7 +281,7 @@ FA_TEST(precision_option_limits_digits) {
 }
 
 FA_TEST(writer_rejects_unrepresentable_info) {
-    Atoms atoms({1}, {0.0, 0.0, 0.0});
+    Atoms atoms(std::vector<int>{1}, {0.0, 0.0, 0.0});
     atoms.set_info(Value(Value::Map{{"bad key", Value(1)}}));
     FA_CHECK_THROWS(write_xyz(atoms), FormatError);
 
@@ -289,7 +290,7 @@ FA_TEST(writer_rejects_unrepresentable_info) {
 }
 
 FA_TEST(nested_info_round_trips_as_json) {
-    Atoms atoms({1}, {0.0, 0.0, 0.0});
+    Atoms atoms(std::vector<int>{1}, {0.0, 0.0, 0.0});
     atoms.set_info(Value(Value::Map{
         {"nested", Value(Value::Map{{"a", Value(1)},
                                      {"b", Value(Value::List{Value(true), Value()})}})},
@@ -524,7 +525,7 @@ FA_TEST(lattice_from_parameters_has_no_noise) {
 }
 
 FA_TEST(writer_rejects_line_breaks_in_info) {
-    Atoms atoms({1}, {0.0, 0.0, 0.0});
+    Atoms atoms(std::vector<int>{1}, {0.0, 0.0, 0.0});
     for (const char* bad : {"first\nsecond", "first\rsecond"}) {
         atoms.set_info(Value(Value::Map{{"note", Value(std::string(bad))}}));
         std::string message;
@@ -584,7 +585,7 @@ FA_TEST(precision_is_limited_to_17_digits) {
 }
 
 FA_TEST(string_info_that_reads_as_a_number_round_trips_as_a_string) {
-    Atoms atoms({1}, {0.0, 0.0, 0.0});
+    Atoms atoms(std::vector<int>{1}, {0.0, 0.0, 0.0});
     atoms.set_info(Value(Value::Map{
         {"leading_zero", Value("00123")},
         {"flag_word", Value("T")},
@@ -626,7 +627,7 @@ FA_TEST(string_info_that_reads_as_a_number_round_trips_as_a_string) {
 }
 
 FA_TEST(plain_xyz_keeps_its_comment_verbatim) {
-    Atoms atoms({8, 1}, {0.0, 0.0, 0.0, 0.0, 0.0, 0.96});
+    Atoms atoms(std::vector<int>{8, 1}, {0.0, 0.0, 0.0, 0.0, 0.0, 0.96});
     atoms.set_info(Value(Value::Map{{"comment", Value("step=1 Lattice=\"5 0 0 0 5 0 0 0 5\"")}}));
     XyzWriteOptions plain;
     plain.extended = false;

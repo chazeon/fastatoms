@@ -4,8 +4,11 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <random>
 #include <sstream>
+#include <string_view>
 
 #include "fastatoms/core/elements.hpp"
 #include "fastatoms/core/units.hpp"

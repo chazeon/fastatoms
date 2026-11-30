@@ -5,7 +5,10 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
+#include <memory>
 #include <sstream>
+#include <utility>
 
 #include "fastatoms/core/atoms.hpp"
 

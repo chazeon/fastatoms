@@ -14,8 +14,10 @@
 /// special points tabulated, and anything else needs an explicit path. Nothing
 /// here guesses.
 
+#include <cstddef>
 #include <map>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "fastatoms/core/cell.hpp"

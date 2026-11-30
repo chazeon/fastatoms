@@ -2,14 +2,20 @@
 #include "fastatoms/io/yaml_input.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <fstream>
+#include <memory>
 #include <stdexcept>
 #include <sstream>
 #include <string>
 
+#include <string_view>
+#include <utility>
 #include <yaml-cpp/yaml.h>
 
 #include "fastatoms/core/elements.hpp"

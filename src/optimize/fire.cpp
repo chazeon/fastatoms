@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MIT
 #include "fastatoms/optimize/fire.hpp"
 
+#include <algorithm>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
 
 #include "fastatoms/optimize/vector_math.hpp"
 

@@ -6,8 +6,12 @@
 #include <cctype>
 #include <charconv>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <initializer_list>
+#include <string_view>
 #include <system_error>
+#include <utility>
 
 #ifdef FASTATOMS_WITH_VASP
 #  include "fastatoms/io/vasp.hpp"

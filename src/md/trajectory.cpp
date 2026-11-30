@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: MIT
 #include "fastatoms/md/trajectory.hpp"
 
+#include <cstdint>
 #include <cstdio>
 #include <fstream>
 #include <iomanip>
+#include <memory>
 #include <sstream>
+#include <utility>
 
 #include "fastatoms/util/text.hpp"
 

@@ -2,6 +2,9 @@
 #include "fastatoms/core/atoms.hpp"
 #include "testing.hpp"
 
+#include <array>
+#include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <stdexcept>
 

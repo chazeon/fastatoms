@@ -4,6 +4,7 @@
 /// \file text.hpp
 /// \brief Small text helpers shared by the input writers and output parsers.
 
+#include <cstddef>
 #include <filesystem>
 #include <string>
 #include <string_view>

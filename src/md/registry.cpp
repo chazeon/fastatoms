@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: MIT
+#include <memory>
+#include <string>
+#include <utility>
+
 #include "fastatoms/md/registry.hpp"
 
 namespace fastatoms::md {

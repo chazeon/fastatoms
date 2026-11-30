@@ -4,6 +4,7 @@
 /// \file value.hpp
 /// \brief A small, order-preserving dynamic value tree (ASE-style `atoms.info`).
 
+#include <cstddef>
 #include <cstdint>
 #include <stdexcept>
 #include <string>

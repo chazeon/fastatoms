@@ -6,6 +6,7 @@
 ///        graph they all consume, and the backend that evaluates them.
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <string>

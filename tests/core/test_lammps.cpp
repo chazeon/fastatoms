@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MIT
 #include <clocale>
+#include <cstddef>
 #include <cstdint>
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "fastatoms/core/cell.hpp"

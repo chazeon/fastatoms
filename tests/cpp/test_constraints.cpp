@@ -6,6 +6,8 @@
 /// because the run looks right.
 
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>

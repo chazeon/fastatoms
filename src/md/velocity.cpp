@@ -2,6 +2,8 @@
 #include "fastatoms/md/velocity.hpp"
 
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <random>
 #include <vector>
 

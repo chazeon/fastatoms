@@ -2,7 +2,9 @@
 #include "fastatoms/calculators/lennard_jones.hpp"
 
 #include <cmath>
+#include <cstddef>
 #include <sstream>
+#include <utility>
 
 #include "fastatoms/core/neighbor_list.hpp"
 

@@ -3,8 +3,10 @@
 
 #include <array>
 #include <cctype>
+#include <cstddef>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 
 namespace fastatoms {

@@ -2,6 +2,9 @@
 #include "common.hpp"
 
 #include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
 #include <utility>
 
 namespace fastatoms::bindings {

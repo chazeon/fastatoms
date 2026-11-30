@@ -4,9 +4,13 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <charconv>
+#include <string_view>
+#include <utility>
 
 
 namespace fastatoms {

@@ -6,7 +6,10 @@
 // relaxation is in the physics layer, not the math.
 
 #include <cmath>
+#include <cstddef>
+#include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "fastatoms/optimize/bfgs.hpp"

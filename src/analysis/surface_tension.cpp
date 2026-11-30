@@ -3,6 +3,7 @@
 #include "fastatoms/analysis/surface_tension.hpp"
 
 #include <cmath>
+#include <cstddef>
 #include <sstream>
 
 #include "fastatoms/md/types.hpp"

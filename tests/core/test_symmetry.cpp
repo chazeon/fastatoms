@@ -3,6 +3,7 @@
 // structures (see the scratchpad of the port).
 
 #include <cmath>
+#include <cstddef>
 #include <string>
 #include <vector>
 
@@ -273,7 +274,7 @@ FA_TEST(space_group_table_round_trips) {
 
 FA_TEST(unusable_structures_throw) {
     FA_CHECK_THROWS(get_symmetry_dataset(Atoms{}), SymmetryError);
-    const Atoms isolated({29}, {0.0, 0.0, 0.0});
+    const Atoms isolated(std::vector<int>{29}, {0.0, 0.0, 0.0});
     FA_CHECK_THROWS(get_symmetry_dataset(isolated), SymmetryError);
     FA_CHECK_THROWS(niggli_reduce(isolated), SymmetryError);
 }

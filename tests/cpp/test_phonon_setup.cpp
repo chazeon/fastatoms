@@ -4,8 +4,10 @@
 // eigensolver, supercell generation, and symmetry detection. Each is checked
 // against answers that are known independently of the code.
 
+#include <array>
 #include <cmath>
 #include <complex>
+#include <cstddef>
 #include <vector>
 
 #include "fastatoms/phonon/eigen.hpp"

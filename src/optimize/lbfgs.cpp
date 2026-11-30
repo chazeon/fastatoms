@@ -2,6 +2,8 @@
 #include "fastatoms/optimize/lbfgs.hpp"
 
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
 
 #include "fastatoms/optimize/vector_math.hpp"
 

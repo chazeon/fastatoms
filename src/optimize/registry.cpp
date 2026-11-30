@@ -3,7 +3,10 @@
 
 #include <cctype>
 #include <map>
+#include <memory>
 #include <mutex>
+#include <string_view>
+#include <utility>
 
 #include "fastatoms/optimize/bfgs.hpp"
 #include "fastatoms/optimize/conjugate_gradient.hpp"

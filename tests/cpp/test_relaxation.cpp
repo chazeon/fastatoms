@@ -3,9 +3,12 @@
 // Relaxing real structures: the mapping between an Atoms object and the
 // optimizer's coordinate vector, position relaxation, and cell relaxation.
 
+#include <array>
 #include <cmath>
+#include <cstddef>
 #include <memory>
 #include <random>
+#include <utility>
 #include <vector>
 
 #include "fastatoms/calculators/lennard_jones.hpp"

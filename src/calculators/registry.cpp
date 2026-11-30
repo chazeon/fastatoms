@@ -2,7 +2,10 @@
 #include "fastatoms/calculators/registry.hpp"
 
 #include <map>
+#include <memory>
 #include <mutex>
+#include <string_view>
+#include <utility>
 
 #include "fastatoms/calculators/lennard_jones.hpp"
 #include "fastatoms/calculators/mlip_models.hpp"

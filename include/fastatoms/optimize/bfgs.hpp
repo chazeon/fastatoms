@@ -4,6 +4,7 @@
 /// \file bfgs.hpp
 
 #include <cstddef>
+#include <utility>
 #include <vector>
 
 #include "fastatoms/optimize/optimizer.hpp"

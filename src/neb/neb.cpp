@@ -3,7 +3,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <sstream>
+#include <string_view>
 #include <utility>
 
 #include "fastatoms/util/text.hpp"

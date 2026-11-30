@@ -2,7 +2,12 @@
 #include "fastatoms/md/dynamics.hpp"
 
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
 #include <sstream>
+#include <string_view>
+#include <utility>
 
 #include "fastatoms/calculators/calculator.hpp"
 #include "fastatoms/core/units.hpp"

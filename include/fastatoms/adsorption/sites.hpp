@@ -12,8 +12,10 @@
 /// a fixed axis - so a facet of an icosahedron and the top of a slab are
 /// handled by the same code.
 
+#include <cstddef>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "fastatoms/core/atoms.hpp"

@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: MIT
 #include "fastatoms/calculators/mlip_worker.hpp"
 
+#include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <exception>
 #include <filesystem>
+#include <memory>
 #include <sstream>
 #include <utility>
 #include <vector>

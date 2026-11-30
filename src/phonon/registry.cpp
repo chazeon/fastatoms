@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "fastatoms/phonon/registry.hpp"
 
+#include <cstdint>
+#include <memory>
 #include <utility>
 
 namespace fastatoms::phonon {

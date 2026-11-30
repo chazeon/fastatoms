@@ -14,7 +14,9 @@
 /// singularities; smearing works on any set of k-points and rounds them off.
 
 #include <array>
+#include <cstddef>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "fastatoms/electronic/bands.hpp"

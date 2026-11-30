@@ -5,6 +5,7 @@
 /// \brief Running an external program - the part of a file-based calculator
 ///        that actually launches the DFT engine.
 
+#include <cstddef>
 #include <filesystem>
 #include <string>
 #include <utility>

@@ -2,12 +2,16 @@
 #include "fastatoms/calculators/siesta.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
+#include <cstddef>
 #include <optional>
 #include <iomanip>
 #include <map>
 #include <set>
 #include <sstream>
+#include <string_view>
+#include <utility>
 
 #include "fastatoms/core/elements.hpp"
 #include "fastatoms/core/units.hpp"

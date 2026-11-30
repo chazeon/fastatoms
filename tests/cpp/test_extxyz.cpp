@@ -8,8 +8,11 @@
 // in the wild rather than things FastAtoms itself produces.
 
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <stdexcept>
 #include <string>
 #include <unistd.h>
 

@@ -3,7 +3,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
 #include <sstream>
+#include <string_view>
 #include <utility>
 
 #include "fastatoms/optimize/registry.hpp"

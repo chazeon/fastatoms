@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: MIT
 #include "fastatoms/calculators/mlip_torch.hpp"
 
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <exception>
+#include <memory>
 #include <string>
 
 namespace fastatoms::mlip {

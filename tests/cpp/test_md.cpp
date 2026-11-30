@@ -5,7 +5,9 @@
 // leapfrog and velocity Verlet.
 
 #include <cmath>
+#include <cstddef>
 #include <memory>
+#include <utility>
 #include <vector>
 
 #include "fastatoms/calculators/calculator.hpp"

@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 #include "fastatoms/phonon/force_constants.hpp"
 
+#include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <sstream>
 
 namespace fastatoms::phonon {

@@ -2,6 +2,7 @@
 #include "fastatoms/optimize/bfgs.hpp"
 
 #include <cmath>
+#include <cstddef>
 
 namespace fastatoms::optimize {
 

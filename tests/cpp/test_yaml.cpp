@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include <cmath>
+#include <cstddef>
 #include <string>
 
 #include "fastatoms/io/yaml_input.hpp"

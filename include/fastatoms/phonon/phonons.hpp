@@ -4,9 +4,12 @@
 /// \file phonons.hpp
 /// \brief Harmonic phonons by finite displacements.
 
+#include <array>
 #include <cstddef>
 #include <memory>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 #include "fastatoms/calculators/calculator.hpp"

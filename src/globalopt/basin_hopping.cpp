@@ -4,9 +4,13 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <random>
 #include <sstream>
+#include <string_view>
+#include <utility>
 
 #include "fastatoms/core/units.hpp"
 #include "fastatoms/optimize/registry.hpp"

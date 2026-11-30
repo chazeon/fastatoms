@@ -3,8 +3,12 @@
 #include "fastatoms/electronic/dos.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstddef>
 #include <sstream>
+#include <string_view>
+#include <utility>
 
 namespace fastatoms::electronic {
 namespace {

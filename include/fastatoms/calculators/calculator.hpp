@@ -4,8 +4,12 @@
 /// \file calculator.hpp
 /// \brief The abstract calculator interface.
 
+#include <array>
+#include <cstddef>
 #include <memory>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 #include "fastatoms/calculators/results.hpp"

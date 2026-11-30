@@ -4,11 +4,14 @@
 // does NPT hold a pressure, are the extended-system energies conserved, and
 // does the trajectory land on disk in a readable form.
 
+#include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <random>
+#include <utility>
 #include <vector>
 
 #include "fastatoms/calculators/lennard_jones.hpp"

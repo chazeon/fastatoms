@@ -53,6 +53,7 @@
 #include <functional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "fastatoms/core/atoms.hpp"

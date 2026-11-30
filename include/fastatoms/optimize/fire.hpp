@@ -3,6 +3,8 @@
 
 /// \file fire.hpp
 
+#include <cstddef>
+#include <utility>
 #include <vector>
 
 #include "fastatoms/optimize/optimizer.hpp"

@@ -3,8 +3,10 @@
 
 /// \file conjugate_gradient.hpp
 
+#include <cstddef>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "fastatoms/optimize/optimizer.hpp"

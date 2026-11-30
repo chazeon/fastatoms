@@ -2,8 +2,12 @@
 #include "fastatoms/build/surface.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstddef>
 #include <numeric>
+#include <string_view>
+#include <utility>
 
 #include "fastatoms/core/elements.hpp"
 #include "fastatoms/phonon/supercell.hpp"

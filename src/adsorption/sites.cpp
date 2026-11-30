@@ -3,10 +3,14 @@
 #include "fastatoms/adsorption/sites.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstddef>
 #include <limits>
 #include <map>
 #include <sstream>
+#include <string_view>
+#include <utility>
 
 #include "fastatoms/core/elements.hpp"
 #include "fastatoms/core/neighbor_list.hpp"

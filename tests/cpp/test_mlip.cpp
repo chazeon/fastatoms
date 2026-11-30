@@ -14,7 +14,11 @@
 //   FASTATOMS_TEST_MLIP_PYTHON  an interpreter with a potential installed
 //   FASTATOMS_TEST_MLIP_FAMILY  which family that interpreter should load
 
+#include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstddef>
+#include <cstdio>
 #include <cstdlib>
 #include <memory>
 #include <string>

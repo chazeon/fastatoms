@@ -18,6 +18,7 @@
 /// ringing; the third needs neither, but only knows the q values the cell
 /// allows.
 
+#include <cstddef>
 #include <string>
 #include <vector>
 

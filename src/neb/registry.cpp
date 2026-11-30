@@ -2,6 +2,8 @@
 
 #include "fastatoms/neb/registry.hpp"
 
+#include <cstddef>
+#include <cstdint>
 #include <utility>
 
 #include "fastatoms/io/formats.hpp"

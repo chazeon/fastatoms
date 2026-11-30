@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <string>
+#include <utility>
 
 #include "fastatoms/core/atoms.hpp"
 #include "fastatoms/io/format.hpp"
@@ -97,7 +98,7 @@ FA_TEST(xyz_plain_and_extended_are_read_differently) {
     if (!have_format("xyz")) {
         return;
     }
-    Atoms atoms({6}, {0.0, 0.0, 0.0});
+    Atoms atoms(std::vector<int>{6}, {0.0, 0.0, 0.0});
     atoms.set_info(Value(Value::Map{{"comment", Value("step=1")}}));
     const std::string text = write(atoms, "xyz");
     // format "xyz" is plain: the comment survives verbatim and is not parsed.
@@ -116,7 +117,7 @@ FA_TEST(xyz_precision_option_is_range_checked) {
     if (!have_format("xyz")) {
         return;
     }
-    Atoms atoms({6}, {1e-100, 0.0, 0.0});
+    Atoms atoms(std::vector<int>{6}, {1e-100, 0.0, 0.0});
     FA_CHECK_THROWS(write(atoms, "xyz", Value(Value::Map{{"precision", Value(100)}})),
                     FormatError);
     // A value that would wrap into range when narrowed is rejected too.

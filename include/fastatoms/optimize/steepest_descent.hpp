@@ -3,6 +3,9 @@
 
 /// \file steepest_descent.hpp
 
+#include <cstddef>
+#include <utility>
+
 #include "fastatoms/optimize/optimizer.hpp"
 
 namespace fastatoms::optimize {

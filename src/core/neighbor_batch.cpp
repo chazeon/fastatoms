@@ -2,7 +2,10 @@
 #include "fastatoms/core/neighbor_batch.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <map>
 #include <stdexcept>

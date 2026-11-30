@@ -4,8 +4,13 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <complex>
+#include <cstddef>
 #include <limits>
+#include <memory>
 #include <sstream>
+#include <string_view>
+#include <utility>
 
 #include "fastatoms/core/units.hpp"
 

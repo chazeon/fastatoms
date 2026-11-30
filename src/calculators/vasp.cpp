@@ -2,11 +2,16 @@
 #include "fastatoms/calculators/vasp.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <iomanip>
 #include <map>
 #include <set>
 #include <sstream>
+#include <string_view>
+#include <utility>
 
 #include "fastatoms/core/elements.hpp"
 #include "fastatoms/core/units.hpp"

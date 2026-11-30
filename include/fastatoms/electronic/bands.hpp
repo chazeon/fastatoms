@@ -4,6 +4,7 @@
 /// \file bands.hpp
 /// \brief Eigenvalues on a set of k-points, and the gaps they imply.
 
+#include <cstddef>
 #include <stdexcept>
 #include <string>
 #include <vector>

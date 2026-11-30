@@ -10,6 +10,7 @@
 /// model is a row, not a file.
 
 #include <array>
+#include <cstdint>
 #include <string>
 #include <string_view>
 #include <vector>

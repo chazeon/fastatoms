@@ -3,8 +3,11 @@
 // The phonon calculation itself, checked against dispersions that are known
 // analytically and against the unreduced calculation.
 
+#include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <memory>
+#include <utility>
 #include <vector>
 
 #include "fastatoms/calculators/calculator.hpp"

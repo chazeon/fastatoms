@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: MIT
+#include <stdexcept>
+#include <utility>
+
 #include "fastatoms/core/elements.hpp"
 #include "testing.hpp"
 

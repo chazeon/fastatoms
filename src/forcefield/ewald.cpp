@@ -2,7 +2,9 @@
 #include "fastatoms/forcefield/ewald.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstddef>
 #include <numeric>
 #include <sstream>
 

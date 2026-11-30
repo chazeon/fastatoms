@@ -2,9 +2,12 @@
 #include "fastatoms/forcefield/topology.hpp"
 
 #include <algorithm>
+#include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <numeric>
 #include <sstream>
+#include <utility>
 
 #include "fastatoms/core/elements.hpp"
 #include "fastatoms/core/neighbor_list.hpp"

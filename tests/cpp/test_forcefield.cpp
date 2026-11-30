@@ -9,7 +9,12 @@
 // agree because the split is an identity; and against finite differences of
 // its own energy, which pins down the forces and the stress.
 
+#include <array>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <memory>
 #include <string>
 #include <vector>
 

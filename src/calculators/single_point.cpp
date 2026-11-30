@@ -2,9 +2,13 @@
 
 #include "fastatoms/calculators/single_point.hpp"
 
+#include <array>
 #include <cmath>
+#include <cstddef>
+#include <memory>
 #include <sstream>
 #include <istream>
+#include <utility>
 
 namespace fastatoms {
 namespace {

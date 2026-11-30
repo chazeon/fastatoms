@@ -6,6 +6,7 @@
 ///        electrostatics, on a topology.
 
 #include <array>
+#include <cstddef>
 #include <memory>
 #include <string>
 #include <vector>

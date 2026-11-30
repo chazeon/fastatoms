@@ -2,11 +2,16 @@
 #include "fastatoms/core/atoms.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <map>
 #include <cstdio>
 #include <stdexcept>
+#include <type_traits>
+#include <utility>
 
 #include "fastatoms/core/elements.hpp"
 #include "fastatoms/core/units.hpp"

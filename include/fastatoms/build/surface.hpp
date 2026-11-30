@@ -11,7 +11,9 @@
 /// has the wrong termination.
 
 #include <array>
+#include <cstddef>
 #include <string>
+#include <string_view>
 
 #include "fastatoms/build/bulk.hpp"
 #include "fastatoms/core/atoms.hpp"

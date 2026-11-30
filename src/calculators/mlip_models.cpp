@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cctype>
 #include <filesystem>
+#include <memory>
 #include <utility>
 
 #include "fastatoms/calculators/registry.hpp"

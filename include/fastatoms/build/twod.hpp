@@ -12,6 +12,8 @@
 /// you get 15 A of empty space, whatever the layer's own thickness.
 
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 #include "fastatoms/build/bulk.hpp"

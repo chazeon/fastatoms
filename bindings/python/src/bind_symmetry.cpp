@@ -11,6 +11,7 @@
 #ifdef FASTATOMS_WITH_SYMMETRY
 
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "fastatoms/symmetry/pointgroup.hpp"

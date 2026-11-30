@@ -13,6 +13,7 @@
 /// never returned, (i, i, S!=0) is. Pairs are sorted by (i, j, S) so the
 /// output is reproducible across platforms.
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <vector>

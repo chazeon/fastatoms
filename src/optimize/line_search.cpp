@@ -5,6 +5,8 @@
 #include <cctype>
 #include <cmath>
 #include <string>
+#include <string_view>
+#include <utility>
 
 #include "fastatoms/optimize/vector_math.hpp"
 

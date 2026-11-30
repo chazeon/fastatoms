@@ -8,10 +8,14 @@
 // a stand-in engine: a shell script that drops a canned output file in place.
 // That exercises everything except the physics of the DFT codes themselves.
 
+#include <array>
 #include <cmath>
+#include <cstddef>
 #include <filesystem>
+#include <memory>
 #include <random>
 #include <string>
+#include <utility>
 
 #include "fastatoms/calculators/quantum_espresso.hpp"
 #include "fastatoms/calculators/siesta.hpp"

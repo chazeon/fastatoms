@@ -2,9 +2,12 @@
 #include "fastatoms/phonon/supercell.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstddef>
 #include <map>
 #include <sstream>
+#include <utility>
 
 namespace fastatoms::phonon {
 namespace {

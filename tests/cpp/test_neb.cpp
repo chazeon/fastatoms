@@ -14,7 +14,11 @@
 // it climbs or not, so a broken climbing image still looks right. Tilting it
 // moves the saddle off the midpoint and the difference becomes visible.
 
+#include <algorithm>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
 #include <limits>
 #include <memory>
 #include <string>

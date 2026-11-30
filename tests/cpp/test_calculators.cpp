@@ -5,10 +5,14 @@
 // test_dft_calculators.cpp.
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstddef>
 #include <filesystem>
+#include <memory>
 #include <random>
 #include <string>
+#include <utility>
 
 #include "fastatoms/calculators/lennard_jones.hpp"
 #include "fastatoms/calculators/registry.hpp"

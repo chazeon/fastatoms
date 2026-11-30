@@ -4,7 +4,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <sstream>
+#include <utility>
 
 #include "fastatoms/core/neighbor_list.hpp"
 

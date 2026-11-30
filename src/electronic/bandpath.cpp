@@ -4,9 +4,13 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstddef>
+#include <map>
 #include <optional>
 #include <cmath>
 #include <sstream>
+#include <string_view>
+#include <utility>
 
 #include "fastatoms/symmetry/standardize.hpp"
 

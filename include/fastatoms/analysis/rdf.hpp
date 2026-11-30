@@ -13,6 +13,7 @@
 /// atoms rather than quadratic, and the minimum-image convention and periodic
 /// boundaries are handled there rather than here.
 
+#include <cstddef>
 #include <stdexcept>
 #include <string>
 #include <vector>

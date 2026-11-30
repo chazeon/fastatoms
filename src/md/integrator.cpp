@@ -3,7 +3,10 @@
 
 #include <cctype>
 #include <cmath>
+#include <cstddef>
+#include <memory>
 #include <string>
+#include <string_view>
 
 #include "fastatoms/core/vec3.hpp"
 #include "fastatoms/md/constraints.hpp"

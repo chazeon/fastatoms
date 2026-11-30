@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MIT
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <stdexcept>
 #include <cmath>
 #include <string>
+#include <utility>
 
 #include "common.hpp"
 

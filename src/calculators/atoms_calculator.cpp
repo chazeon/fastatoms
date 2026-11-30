@@ -4,6 +4,9 @@
 /// unit so that `atoms.cpp` - the core container - stays free of any
 /// dependency on the calculator hierarchy; `Atoms` only forward-declares it.
 
+#include <memory>
+#include <utility>
+
 #include "fastatoms/calculators/calculator.hpp"
 #include "fastatoms/core/atoms.hpp"
 

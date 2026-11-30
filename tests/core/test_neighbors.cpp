@@ -8,6 +8,7 @@
 #include <array>
 #include <bit>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <fstream>
@@ -453,7 +454,7 @@ FA_TEST(no_pbc_with_zero_cell_molecule) {
     }
 
     // Through the Atoms overload too, with no cell at all.
-    Atoms atoms({8, 1, 1}, pos, Cell{});
+    Atoms atoms(std::vector<int>{8, 1, 1}, pos, Cell{});
     NeighborOptions options;
     options.cutoff = 2.5;
     const NeighborPairs via_atoms = fastatoms::neighbor_pairs(atoms, options);

@@ -4,10 +4,12 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <functional>
 #include <map>
 #include <numeric>
 #include <sstream>
+#include <utility>
 
 namespace fastatoms::phonon {
 namespace {

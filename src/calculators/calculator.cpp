@@ -2,6 +2,9 @@
 #include "fastatoms/calculators/calculator.hpp"
 
 #include <algorithm>
+#include <array>
+#include <string_view>
+#include <utility>
 
 #include "fastatoms/util/text.hpp"
 

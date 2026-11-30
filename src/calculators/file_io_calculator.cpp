@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 #include "fastatoms/calculators/file_io_calculator.hpp"
 
+#include <string_view>
 #include <system_error>
+#include <utility>
 
 #include "fastatoms/util/text.hpp"
 

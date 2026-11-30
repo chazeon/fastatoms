@@ -4,7 +4,12 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
 #include <sstream>
+#include <string_view>
+#include <utility>
 
 #include "fastatoms/core/units.hpp"
 

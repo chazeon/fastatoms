@@ -4,6 +4,7 @@
 /// \file thermostat.hpp
 /// \brief Temperature control for the NVT ensemble.
 
+#include <cstddef>
 #include <memory>
 #include <random>
 #include <string>

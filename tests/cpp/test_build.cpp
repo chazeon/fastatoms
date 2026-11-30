@@ -8,6 +8,8 @@
 #include <algorithm>
 #include <cmath>
 #include <array>
+#include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <map>
 #include <string>
