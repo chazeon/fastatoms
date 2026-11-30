@@ -7,24 +7,26 @@ Speaks gemmy's protocol (web/test/scan-cli.ts, driven by gemmy's tests/scan_cli.
 One JSON reply per line on stdout, in the shape gemmy's scan_reply uses:
 
     {"frames": [{"number", "timestep", "start", "end", "canonical"}, ...], "droppedTail": <bool>}
-    {"error": {"frame": <int>, "text": "<str>"}}
+    {"error": {"frame": <int or null>, "text": "<str>"}}
 
 The file is cut at the split offsets (the last piece is final), format-sniffed, then pushed piece by piece. A reply
 the driver cannot build is {"crash": "<Type: message>"} (not in gemmy's protocol: the runner reports it as a
 disagreement). Requests are never fatal to the process.
 
-Binding assumptions (the fastatoms Python module at this commit has no scanner binding yet; these names are the
-contract this file codes against, and scan_api_missing() says which one is absent):
+The binding this drives (bindings/python/src/bind_scan.cpp, reached as fastatoms.scan):
 
+    sniff(data, final) -> "lammps-dump" | "extxyz" | "xdatcar" | "undecided" (only when not final) | "none"
+        "none" is final: the input is not a multi-frame layout, and no scanner can be made for it.
     Scanner(format, cursor=None, name=None)
-        push(bytes, final) -> (m, 7) float64 rows [number, start, end, timestep|NaN, hstart|-1, hend|-1, first_line]
-            Consumes the complete lines of the bytes it is given, from cursor().offset on (the C++ Scanner contract:
-            the unconsumed tail is fed again in front of the next push; this driver keeps that tail).
-            A framing error raises an exception with .frame and .text, as gemmy's py_reply expects.
-        cursor() -> an object with .offset (or a dict with "offset")
-        end() -> dict with "dropped_tail" (or "droppedTail")
-    sniff(bytes, final) -> the format name, or None while the bytes do not decide it (fed the accumulated prefix)
-    frame_text(bytes, ref, format) -> str; ref is one row of push(); offsets are absolute, so bytes is the whole file.
+        format: "lammps-dump" (alias "dump"), "extxyz", "xdatcar" (alias "vasp-xdatcar").
+        push(data, final) -> (m, 7) float64 rows [number, start, end, timestep|NaN, hstart|-1, hend|-1, first_line].
+            The scanner keeps the bytes after its last complete line itself: the caller pushes the bytes that come
+            next, and never feeds a tail again. Offsets are absolute, from the start of the input (a BOM counts).
+        cursor -> bytes (a 48-byte header, then 8 bytes per machine word). Not needed by this driver: it has no resume.
+        end() -> {"dropped_tail": bool, "frames": int}, valid after the final push.
+        A framing error is a FrameError (a ValueError) whose .frame is the frame number, or None for no frame. Its
+        message is "name: text" when a name was given; the text itself is not a separate attribute.
+    frame_text(data, row, format) -> str; row is one row of push(), data is the whole input.
 
 Run it by hand with a request line on stdin, e.g.
 
@@ -34,7 +36,6 @@ Run it by hand with a request line on stdin, e.g.
 from __future__ import annotations
 
 import base64
-import importlib
 import json
 import math
 import sys
@@ -46,27 +47,23 @@ class ScanApiMissing(Exception):
     """The fastatoms scanner binding (Scanner, sniff, frame_text) is not importable."""
 
 
-_API_MODULES = ("fastatoms.scan", "fastatoms._core", "fastatoms")
 _API_NAMES = ("Scanner", "sniff", "frame_text")
+_FORMATS = ("lammps-dump", "extxyz", "xdatcar")
 
 
 def scan_api() -> Any:
-    """The module that carries the scanner binding. Raises ScanApiMissing, naming what is missing."""
-    problems = []
-    for name in _API_MODULES:
-        try:
-            module = importlib.import_module(name)
-        except ImportError as exc:
-            problems.append(f"{name}: {exc}")
-            continue
-        absent = [attr for attr in _API_NAMES if not hasattr(module, attr)]
-        if not absent:
-            return module
-        problems.append(f"{name} has no {', '.join(absent)}")
-    raise ScanApiMissing(
-        "the fastatoms scanner binding is not in the build yet (need Scanner, sniff and frame_text): "
-        + "; ".join(problems)
-    )
+    """The module that carries the scanner binding (fastatoms.scan). Raises ScanApiMissing, naming what is missing."""
+    try:
+        import fastatoms
+    except ImportError as exc:
+        raise ScanApiMissing(f"fastatoms does not import: {exc}") from exc
+    module = getattr(fastatoms, "scan", None)
+    if module is None:
+        raise ScanApiMissing("fastatoms has no scan submodule: the scanner binding is not in this build")
+    absent = [attr for attr in _API_NAMES if not hasattr(module, attr)]
+    if absent:
+        raise ScanApiMissing(f"fastatoms.scan has no {', '.join(absent)}: the scanner binding is incomplete")
+    return module
 
 
 def scan_api_missing() -> str | None:
@@ -84,67 +81,59 @@ def cut_pieces(data: bytes, splits: list[int]) -> list[bytes]:
     return [data[a:b] for a, b in zip(cuts, cuts[1:], strict=False)]
 
 
-def cursor_offset(scanner: Any) -> int:
-    """The scanner's offset of the first byte it has not consumed (cursor().offset)."""
-    cursor = scanner.cursor() if callable(scanner.cursor) else scanner.cursor
-    if isinstance(cursor, dict):
-        return int(cursor["offset"])
-    return int(cursor.offset)
-
-
-def _dropped_tail(end: Any) -> bool:
-    if isinstance(end, dict):
-        for key in ("dropped_tail", "droppedTail"):
-            if key in end:
-                return bool(end[key])
-        raise KeyError(f"end() has no dropped_tail: {sorted(end)}")
-    return bool(end.dropped_tail)
+def _dropped_tail(end: dict[str, Any]) -> bool:
+    return bool(end["dropped_tail"])
 
 
 def _sniff(api: Any, pieces: list[bytes]) -> str | None:
-    """The format the sniffer names, fed the accumulated prefix one piece at a time; None when nothing decides it."""
+    """The format the sniffer names, fed the accumulated prefix one piece at a time.
+
+    None when the sniffer says "none" (no multi-frame layout). "undecided" keeps reading; the last piece is final.
+    """
     head = b""
     for index, piece in enumerate(pieces):
         head += piece
-        fmt = api.sniff(head, index == len(pieces) - 1)
-        if fmt is not None:
-            return fmt
+        verdict = api.sniff(head, index == len(pieces) - 1)
+        if verdict in _FORMATS:
+            return str(verdict)
+        if verdict != "undecided":
+            return None
     return None
 
 
 def fastatoms_reply(data: bytes, name: str, splits: list[int] | None = None) -> dict[str, Any]:
     """The fastatoms scanner's reply for the file, built the way gemmy's scan_compare.py py_reply builds the Python one.
 
-    A framing error (an exception with .frame and .text) is an error reply; any other exception propagates.
+    Every piece is pushed once, from the start of the file: the scanner holds its own partial line. A framing error
+    (a FrameError, with .frame) is an error reply; any other exception propagates to handle() as a crash.
     """
     api = scan_api()
     pieces = cut_pieces(data, splits or [])
     fmt = _sniff(api, pieces)
     if fmt is None:
-        return {"error": {"frame": 0, "text": f"{name}: no format sniffed"}}
-    scanner = api.Scanner(format=fmt, cursor=None, name=name)
+        # The sniffer's "none" is the spec's "no complete frame": a framing error naming no frame.
+        return {"error": {"frame": None, "text": f"{name}: no complete frame"}}
+    scanner = api.Scanner(fmt, None, name)
     rows: list[Any] = []
-    pending = b""
     try:
         for index, piece in enumerate(pieces):
-            buf = pending + piece
-            base = cursor_offset(scanner)
-            rows.extend(scanner.push(buf, index == len(pieces) - 1))
-            pending = buf[cursor_offset(scanner) - base :]
+            rows.extend(scanner.push(piece, index == len(pieces) - 1))
     except Exception as exc:
-        if hasattr(exc, "frame") and hasattr(exc, "text"):
-            return {"error": {"frame": int(exc.frame), "text": str(exc.text)}}
-        raise
+        if not hasattr(exc, "frame"):
+            raise
+        frame = exc.frame
+        return {"error": {"frame": None if frame is None else int(frame), "text": str(exc)}}
     frames = []
     for row in rows:
         timestep = None if math.isnan(float(row[3])) else int(row[3])
+        values = [float(x) for x in row]
         frames.append(
             {
                 "number": int(row[0]),
                 "timestep": timestep,
                 "start": int(row[1]),
                 "end": int(row[2]),
-                "canonical": api.frame_text(data, row, fmt),
+                "canonical": api.frame_text(data, values, fmt),
             }
         )
     return {"frames": frames, "droppedTail": _dropped_tail(scanner.end())}
