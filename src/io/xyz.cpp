@@ -1099,25 +1099,26 @@ Mat3 read_vec_lines(const LineIndex& lines, std::size_t first, std::size_t count
 /// Where the frame whose atom count is line `count_index` ends (exclusive). It
 /// makes the checks that need the whole text: the count, the comment line and
 /// the lines left for the atoms. The VEC lines after the atoms belong to the frame.
-std::size_t frame_end(const LineIndex& lines, std::size_t count_index,
+/// `first_line` is the file line of index 0 of `lines`, for messages.
+std::size_t frame_end(const LineIndex& lines, std::size_t count_index, std::size_t first_line,
                       const XyzReadOptions& options) {
     std::vector<std::string_view> fields;
     split_fields(lines[count_index], fields);
     long long natoms = 0;
     if (fields.empty() || !parse_long(fields.front(), natoms) || natoms < 0) {
-        fail_at(count_index + 1,
+        fail_at(first_line + count_index,
                 "expected an atom count, found '" +
                     std::string(fields.empty() ? std::string_view{} : fields.front()) + "'");
     }
     const std::size_t comment_index = count_index + 1;
     if (comment_index >= lines.size()) {
-        fail_at(count_index + 1, "the frame ends before its comment line");
+        fail_at(first_line + count_index, "the frame ends before its comment line");
     }
     // Every atom needs its own line, so the declared count cannot exceed the lines
     // left. Checking it here, in 64 bits, keeps the narrowing below safe on wasm32.
     const std::size_t lines_left = lines.size() - (comment_index + 1);
     if (natoms > static_cast<long long>(lines_left)) {
-        fail_at(count_index + 1, "the frame declares " + std::to_string(natoms) +
+        fail_at(first_line + count_index, "the frame declares " + std::to_string(natoms) +
                                      " atoms but only " + std::to_string(lines_left) +
                                      " lines follow the comment line");
     }
@@ -1831,7 +1832,18 @@ void append_frame(std::string& out, const Atoms& atoms, const XyzWriteOptions& o
 
 Atoms read_xyz_frame(std::string_view frame, [[maybe_unused]] std::string_view header,
                      const XyzReadOptions& options, std::uint64_t first_line) {
-    return parse_frame(LineIndex(frame), first_line, options);
+    const LineIndex lines(frame);
+    // The span is one frame: its count line through its last VEC line. Only blank
+    // lines may follow, so a second frame in the span is an error, not ignored.
+    const std::size_t end =
+        frame_end(lines, 0, static_cast<std::size_t>(first_line), options);
+    for (std::size_t i = end; i < lines.size(); ++i) {
+        if (!std::all_of(lines[i].begin(), lines[i].end(), is_space)) {
+            fail_at(static_cast<std::size_t>(first_line) + i,
+                    "the span holds more than one frame: text follows the frame's last line");
+        }
+    }
+    return parse_frame(lines, first_line, options);
 }
 
 std::vector<Atoms> read_xyz(std::string_view text, const XyzReadOptions& options) {
@@ -1851,7 +1863,7 @@ std::vector<Atoms> read_xyz(std::string_view text, const XyzReadOptions& options
         if (next >= lines.size()) {
             break;
         }
-        const std::size_t end = frame_end(lines, next, options);
+        const std::size_t end = frame_end(lines, next, 1, options);
         const std::size_t begin = lines.begin(next);
         frames.push_back(read_xyz_frame(text.substr(begin, lines.next(end - 1) - begin), {},
                                         options, next + 1));

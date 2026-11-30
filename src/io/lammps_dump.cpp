@@ -647,11 +647,37 @@ std::optional<Atoms> parse_frame(std::string_view frame, std::size_t first_line,
 
 }  // namespace
 
+/// Whether a line is an "ITEM: TIMESTEP" line, as parse_frame reads it. The
+/// quick test on the word spares the token split on most lines.
+bool is_timestep_line(std::string_view line) {
+    if (line.find("TIMESTEP") == std::string_view::npos) {
+        return false;
+    }
+    const auto f = fields(line);
+    return f.size() >= 2 && f[0] == "ITEM:" && f[1] == "TIMESTEP";
+}
+
 Atoms read_lammps_dump_frame(std::string_view frame, [[maybe_unused]] std::string_view header,
                              const LammpsDumpReadOptions& options, std::uint64_t first_line) {
+    // As read_lammps_dump: a BOM at the start of the file is not part of the first line.
+    if (first_line == 1) {
+        frame = strip_bom(frame);
+    }
+    // The span is one frame: it starts at its TIMESTEP line and holds no other.
+    // parse_frame stops at a second TIMESTEP, so the check is made here.
+    const util::LineIndex lines = lammps_lines(frame);
+    const auto base = static_cast<std::size_t>(first_line);
+    if (lines.empty() || !is_timestep_line(lines[0])) {
+        line_error(base, "the frame does not start with ITEM: TIMESTEP");
+    }
+    for (std::size_t i = 1; i < lines.size(); ++i) {
+        if (is_timestep_line(lines[i])) {
+            line_error(base + i, "the span holds more than one frame: a second ITEM: TIMESTEP");
+        }
+    }
     // The frame is the whole input here: its end is the end of the input.
     std::size_t cut_line = 0;
-    auto atoms = parse_frame(frame, static_cast<std::size_t>(first_line), true, options, cut_line);
+    auto atoms = parse_frame(frame, base, true, options, cut_line);
     if (!atoms) {
         line_error(cut_line, "truncated frame: the input ends before its atom rows are complete");
     }

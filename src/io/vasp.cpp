@@ -735,6 +735,10 @@ std::string write_poscar(const Atoms& atoms, const PoscarWriteOptions& options) 
 
 Atoms read_xdatcar_frame(std::string_view frame, std::string_view header,
                          const PoscarReadOptions& options, std::uint64_t first_line) {
+    // As read_xdatcar: a BOM at the start of the file is not part of the first line.
+    if (first_line == 1) {
+        frame = without_bom(frame);
+    }
     // Messages name the file line of index i: first_line is index 0 of the frame.
     const std::size_t file_base = static_cast<std::size_t>(first_line) - 1;
     const Lines lines(frame);
@@ -769,6 +773,12 @@ Atoms read_xdatcar_frame(std::string_view frame, std::string_view header,
             parse_position(lines[i], file_base + i, false, xyz, nullptr);
         }
         ++i;
+    }
+    // The span is one frame: only blank lines may follow its last row.
+    for (; i < lines.size(); ++i) {
+        if (!is_blank(lines[i])) {
+            fail(file_base + i, "the span holds more than one frame: text follows the frame's last row");
+        }
     }
     return make_atoms(h, coords, *cartesian, {});
 }

@@ -76,7 +76,9 @@ struct LammpsDumpReadOptions {
 /// One dump frame. `frame` starts at its ITEM: TIMESTEP line and runs through
 /// its last line; `first_line` is that line's 1-based number in the file. A frame
 /// cut short is an error here (the whole-text reader drops it). `header` is
-/// unused for dumps and is passed empty.
+/// unused for dumps and is passed empty. `frame` must hold exactly one frame: a
+/// second ITEM: TIMESTEP line is a FormatError, as is a frame not starting with one.
+/// A BOM at the start of a frame that starts the file (first_line 1) is skipped.
 /// \throws FormatError as read_lammps_dump does for the same frame.
 [[nodiscard]] Atoms read_lammps_dump_frame(std::string_view frame, std::string_view header,
                                            const LammpsDumpReadOptions& options,

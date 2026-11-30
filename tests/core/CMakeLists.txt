@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 # One executable per test file; each registers with ctest. Test data lives
 # in tests/data and is found through FASTATOMS_TEST_DATA.
-set(FASTATOMS_CORE_TESTS test_atoms test_labels test_formats)
+set(FASTATOMS_CORE_TESTS test_atoms test_labels test_formats test_scan)
 if(FASTATOMS_WITH_VASP)
     list(APPEND FASTATOMS_CORE_TESTS test_vasp)
 endif()

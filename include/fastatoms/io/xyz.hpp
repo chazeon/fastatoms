@@ -31,7 +31,8 @@ struct XyzReadOptions {
 /// One frame. `frame` starts at the atom count line and runs through the frame's
 /// last line (its atoms and any VEC lines); `first_line` is that line's 1-based
 /// number in the file, so messages name file lines. `header` is unused for XYZ
-/// and is passed empty.
+/// and is passed empty. `frame` must hold exactly one frame: blank lines may
+/// follow it, anything else is a FormatError.
 /// \throws FormatError as read_xyz does for the same frame.
 [[nodiscard]] Atoms read_xyz_frame(std::string_view frame, std::string_view header,
                                    const XyzReadOptions& options, std::uint64_t first_line);

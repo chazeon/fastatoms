@@ -53,6 +53,8 @@ struct PoscarWriteOptions {
 /// configuration line to the frame's last row. A variable-cell frame has its own
 /// header, so `frame` starts there and `header` is empty. `first_line` is the
 /// 1-based file line of the frame's first line.
+/// The span must hold exactly one frame: blank lines may follow it, anything else
+/// is a FormatError. A BOM at the start of a frame that starts the file is skipped.
 /// \throws FormatError as read_xdatcar does for the same frame.
 [[nodiscard]] Atoms read_xdatcar_frame(std::string_view frame, std::string_view header,
                                        const PoscarReadOptions& options, std::uint64_t first_line);
