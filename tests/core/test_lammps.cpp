@@ -1024,4 +1024,122 @@ FA_TEST(dump_types_map_beats_element_column) {
     FA_CHECK_THROWS(read_lammps_dump(text), FormatError);
 }
 
+// Dump frame whose rows come in the given id order. Row for id k has
+// x = k, y = 2k, z = 3k (box 0..1000), so a position names its atom.
+std::string id_ordered_dump(const std::vector<int>& ids, const std::string& timestep = "0") {
+    std::string text = "ITEM: TIMESTEP\n" + timestep + "\nITEM: NUMBER OF ATOMS\n" +
+                       std::to_string(ids.size()) +
+                       "\nITEM: BOX BOUNDS pp pp pp\n0 1000\n0 1000\n0 1000\n"
+                       "ITEM: ATOMS id type x y z\n";
+    for (const int id : ids) {
+        text += std::to_string(id) + " 1 " + std::to_string(id) + " " + std::to_string(2 * id) +
+                " " + std::to_string(3 * id) + "\n";
+    }
+    return text;
+}
+
+std::vector<std::int64_t> as_int64(const std::vector<int>& values) {
+    return std::vector<std::int64_t>(values.begin(), values.end());
+}
+
+void check_id_rows(const Atoms& atoms, const std::vector<int>& expected_ids) {
+    FA_CHECK(atoms.int_array("id").data == as_int64(expected_ids));
+    FA_CHECK(atoms.size() == expected_ids.size());
+    for (std::size_t k = 0; k < expected_ids.size() && k < atoms.size(); ++k) {
+        const Vec3 p = atoms.position(k);
+        FA_CHECK_CLOSE(p.x, expected_ids[k], 1e-9);
+        FA_CHECK_CLOSE(p.y, 2.0 * expected_ids[k], 1e-9);
+        FA_CHECK_CLOSE(p.z, 3.0 * expected_ids[k], 1e-9);
+    }
+}
+
+Value::Map order_options(bool order, std::int64_t index = -1) {
+    Value::Map options;
+    options.emplace_back("order", Value(order));
+    options.emplace_back("index", Value(index));
+    return options;
+}
+
+// 200 atoms, ids 1..200 in a shuffled file order (7 is coprime with 200).
+FA_TEST(dump_order_sorts_shuffled_ids_and_false_keeps_file_order) {
+    std::vector<int> file_ids(200);
+    for (int i = 0; i < 200; ++i) {
+        file_ids[static_cast<std::size_t>(i)] = (i * 73) % 200 + 1;
+    }
+    const std::string text = id_ordered_dump(file_ids);
+    std::vector<int> sorted(200);
+    for (int i = 0; i < 200; ++i) {
+        sorted[static_cast<std::size_t>(i)] = i + 1;
+    }
+
+    LammpsDumpReadOptions sort_on;
+    check_id_rows(read_lammps_dump(text, sort_on).at(0), sorted);
+
+    LammpsDumpReadOptions sort_off;
+    sort_off.order = false;
+    check_id_rows(read_lammps_dump(text, sort_off).at(0), file_ids);
+
+    // Through the format API: read all, and read at index 0.
+    Value::Map off;
+    off.emplace_back("order", Value(false));
+    check_id_rows(read_all(text, "lammps-dump", Value(off)).at(0), file_ids);
+    check_id_rows(fastatoms::io::read(text, "lammps-dump", Value(order_options(false, 0))), file_ids);
+    check_id_rows(fastatoms::io::read(text, "lammps-dump", Value(order_options(true, 0))), sorted);
+    check_id_rows(fastatoms::io::read(text, "lammps-dump", Value(order_options(true))), sorted);
+}
+
+// Gapped ids 101..200 of a 200-atom system, shuffled (37 is coprime with 100).
+FA_TEST(dump_order_gapped_ids_sorted_and_kept) {
+    std::vector<int> file_ids(100);
+    std::vector<int> sorted(100);
+    for (int i = 0; i < 100; ++i) {
+        file_ids[static_cast<std::size_t>(i)] = (i * 37) % 100 + 101;
+        sorted[static_cast<std::size_t>(i)] = 101 + i;
+    }
+    const std::string text = id_ordered_dump(file_ids);
+
+    check_id_rows(read_lammps_dump(text).at(0), sorted);
+    LammpsDumpReadOptions sort_off;
+    sort_off.order = false;
+    check_id_rows(read_lammps_dump(text, sort_off).at(0), file_ids);
+    check_id_rows(fastatoms::io::read(text, "lammps-dump", Value(order_options(false, 0))), file_ids);
+    check_id_rows(fastatoms::io::read(text, "lammps-dump", Value(order_options(true, 0))), sorted);
+}
+
+// Two frames whose row order differs: read_all and read at index 1 follow the
+// order option frame by frame.
+FA_TEST(dump_order_is_per_frame_for_multi_frame_dumps) {
+    const std::vector<int> first_file = {3, 1, 2};
+    const std::vector<int> second_file = {2, 3, 1};
+    const std::string text = id_ordered_dump(first_file, "0") + id_ordered_dump(second_file, "10");
+
+    const auto off = read_all(text, "lammps-dump", Value(order_options(false)));
+    FA_CHECK(off.size() == 2);
+    check_id_rows(off[0], first_file);
+    check_id_rows(off[1], second_file);
+
+    const auto on = read_all(text, "lammps-dump", Value(order_options(true)));
+    FA_CHECK(on.size() == 2);
+    check_id_rows(on[0], {1, 2, 3});
+    check_id_rows(on[1], {1, 2, 3});
+
+    check_id_rows(fastatoms::io::read(text, "lammps-dump", Value(order_options(false, 1))), second_file);
+    check_id_rows(fastatoms::io::read(text, "lammps-dump", Value(order_options(true, 1))), {1, 2, 3});
+}
+
+// Without an id column there is nothing to sort by: order is ignored.
+FA_TEST(dump_order_ignored_without_id_column) {
+    const std::string text =
+        "ITEM: TIMESTEP\n0\nITEM: NUMBER OF ATOMS\n3\nITEM: BOX BOUNDS pp pp pp\n"
+        "0 10\n0 10\n0 10\nITEM: ATOMS type x y z\n"
+        "2 3 0 0\n1 1 0 0\n2 2 0 0\n";
+    LammpsDumpReadOptions sort_off;
+    sort_off.order = false;
+    const Atoms off = read_lammps_dump(text, sort_off).at(0);
+    const Atoms on = read_lammps_dump(text).at(0);
+    FA_CHECK(off.int_array("type").data == (std::vector<std::int64_t>{2, 1, 2}));
+    FA_CHECK(on.int_array("type").data == (std::vector<std::int64_t>{2, 1, 2}));
+    FA_CHECK(!on.has_int_array("id"));
+}
+
 FA_TEST_MAIN()

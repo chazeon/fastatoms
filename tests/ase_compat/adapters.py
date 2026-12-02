@@ -588,19 +588,22 @@ def _dump_units_to_ase(atoms: Any, units: str) -> Any:
     return atoms
 
 
-def read_lammps_dump_text(fd: Any, index: Any = -1, units: str = "metal", **kwargs: Any) -> Any:
+def read_lammps_dump_text(
+    fd: Any, index: Any = -1, units: str = "metal", order: bool = True, **kwargs: Any
+) -> Any:
     """ase.io.lammpsrun.read_lammps_dump_text.
 
     ``units`` (default "metal", as in ASE) converts the cell, positions and
-    velocities to ASE units, with ASE's table. Image flags are not applied (ASE's
-    default, and fastatoms' ``unwrap=False``).
+    velocities to ASE units, with ASE's table. ``order`` (default True, as in
+    ASE) sorts each frame's rows by id; False keeps file order. Image flags are
+    not applied (ASE's default, and fastatoms' ``unwrap=False``).
     """
     CALLS.append("read_lammps_dump_text")
     if kwargs:
         raise _unsupported("lammps-dump reader", ", ".join(sorted(kwargs)))
     # ASE takes positions as written and ignores the ix/iy/iz image flags, and
     # fastatoms' default (unwrap=False) does the same.
-    frames = _convert_frames(_read(fd, "lammps-dump", index))
+    frames = _convert_frames(_read(fd, "lammps-dump", index, order=bool(order)))
     if isinstance(frames, list):
         return [_dump_units_to_ase(frame, units) for frame in frames]
     return _dump_units_to_ase(frames, units)

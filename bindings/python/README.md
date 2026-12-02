@@ -49,7 +49,8 @@ internals, `tests/`, private helpers) may change at any time.
 - Options are passed through per format; an unknown option raises `FormatError`.
   The important ones: `types={int: label}` (LAMMPS; named types resolve from the
   map, every other unresolved type becomes `X` with label `"k"`, a label naming no
-  element raises), `unwrap` (LAMMPS image flags, default `False`), `atom_style`,
+  element raises), `unwrap` (LAMMPS image flags, default `False`), `order` (LAMMPS dump: sort rows
+  by id, default `True`; `False` keeps file order, as ASE), `atom_style`,
   `units` (LAMMPS data mass inference), `disorder` (`keep_all`, `max_occupancy`,
   `error`) and `merge_tolerance` (CIF, in Å), `species` (VASP 4).
 - `fastatoms.Atoms`: `labels` (the species label as written: `Fe1`, `Fe_pv`,

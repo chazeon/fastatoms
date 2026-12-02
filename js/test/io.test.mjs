@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { init, formats, io, Atoms } from "../dist/index.js";
+import { init, formats, io, read, readAll, Atoms } from "../dist/index.js";
 import { readText, REPO_DATA, skipUnlessFile } from "./helpers.mjs";
 
 // Top-level await: `skip` options below are evaluated while the file loads.
@@ -349,4 +349,74 @@ test("io.write takes a list for cif: a 2-frame CIF reads back as 2 frames", {
   assert.equal(back.length, 2);
   const cells = back.map((atoms) => atoms.cell[0]);
   assert.ok(Math.abs(cells[0] - 5.64) < 1e-6 && Math.abs(cells[1] - 5.9) < 1e-6, `cell lengths ${cells}`);
+});
+
+/** A LAMMPS dump frame whose rows come in `ids` order; row k has x = id, y = 2 id, z = 3 id. */
+function idOrderedDump(ids, timestep = 0) {
+  return [
+    "ITEM: TIMESTEP",
+    String(timestep),
+    "ITEM: NUMBER OF ATOMS",
+    String(ids.length),
+    "ITEM: BOX BOUNDS pp pp pp",
+    "0 1000",
+    "0 1000",
+    "0 1000",
+    "ITEM: ATOMS id type x y z",
+    ...ids.map((id) => `${id} 1 ${id} ${2 * id} ${3 * id}`),
+    "",
+  ].join("\n");
+}
+
+/** ids of the frame's rows, read back from the position of each atom (x = id). */
+function idsOf(atoms) {
+  const positions = atoms.getPositions();
+  return Array.from({ length: atoms.length }, (_, k) => positions[3 * k]);
+}
+
+// 200 atoms, ids 1..200 shuffled (73 is coprime with 200).
+const SHUFFLED_IDS = Array.from({ length: 200 }, (_, i) => ((i * 73) % 200) + 1);
+// Gapped: ids 101..200 of a 200-atom system, shuffled (37 is coprime with 100).
+const GAPPED_IDS = Array.from({ length: 100 }, (_, i) => ((i * 37) % 100) + 101);
+
+test("order: true sorts shuffled ids, false keeps file order (read)", { skip: !has("lammps-dump") }, () => {
+  const text = idOrderedDump(SHUFFLED_IDS);
+  const sorted = Array.from({ length: 200 }, (_, i) => i + 1);
+  assert.deepEqual(idsOf(io.read(text, { format: "lammps-dump", order: true })), sorted);
+  assert.deepEqual(idsOf(io.read(text, { format: "lammps-dump" })), sorted);
+  assert.deepEqual(idsOf(io.read(text, { format: "lammps-dump", order: false })), SHUFFLED_IDS);
+  assert.deepEqual(Array.from(io.read(text, { format: "lammps-dump", order: false }).getArray("id")), SHUFFLED_IDS);
+});
+
+test("order: gapped ids 101..200 sorted by default, file order with order: false (read)", {
+  skip: !has("lammps-dump"),
+}, () => {
+  const text = idOrderedDump(GAPPED_IDS);
+  const sorted = Array.from({ length: 100 }, (_, i) => 101 + i);
+  assert.deepEqual(idsOf(io.read(text, { format: "lammps-dump", order: true })), sorted);
+  assert.deepEqual(idsOf(io.read(text, { format: "lammps-dump", order: false })), GAPPED_IDS);
+});
+
+test("order: readAll and read at an index follow the option (shuffled and gapped)", {
+  skip: !has("lammps-dump"),
+}, () => {
+  // Second frame: a permutation of 1..100 (37 is coprime with 100), so its file order differs.
+  const second = Array.from({ length: 100 }, (_, i) => ((i * 37) % 100) + 1);
+  const text = idOrderedDump(GAPPED_IDS, 0) + idOrderedDump(second, 1);
+  const sortedGapped = Array.from({ length: 100 }, (_, i) => 101 + i);
+  const sortedSecond = Array.from({ length: 100 }, (_, i) => i + 1);
+
+  const off = readAll(text, { format: "lammps-dump", order: false });
+  assert.equal(off.length, 2);
+  assert.deepEqual(idsOf(off[0]), GAPPED_IDS);
+  assert.deepEqual(idsOf(off[1]), second);
+
+  const on = readAll(text, { format: "lammps-dump", order: true });
+  assert.equal(on.length, 2);
+  assert.deepEqual(idsOf(on[0]), sortedGapped);
+  assert.deepEqual(idsOf(on[1]), sortedSecond);
+
+  assert.deepEqual(idsOf(read(text, { format: "lammps-dump", index: 1, order: false })), second);
+  assert.deepEqual(idsOf(read(text, { format: "lammps-dump", index: 1, order: true })), sortedSecond);
+  assert.deepEqual(idsOf(read(text, { format: "lammps-dump", index: 0, order: false })), GAPPED_IDS);
 });

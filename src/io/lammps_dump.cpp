@@ -341,11 +341,12 @@ Atoms parse_frame(const util::LineIndex& lines, std::size_t first_line,
         return columns[static_cast<std::size_t>(column_index(name))];
     };
 
-    // Atoms sorted by id when there is an id column; file order otherwise.
+    // Atoms sorted by id when there is an id column and options.order is set;
+    // file order otherwise.
     std::vector<std::size_t> order(n);
     std::iota(order.begin(), order.end(), std::size_t{0});
     const int id_col = column_index("id");
-    if (id_col >= 0) {
+    if (id_col >= 0 && options.order) {
         std::vector<std::int64_t> file_ids(n);
         for (std::size_t r = 0; r < n; ++r) {
             file_ids[r] = parse_int(col("id")[r], row_lines[r]);

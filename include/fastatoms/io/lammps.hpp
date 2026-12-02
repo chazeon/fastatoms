@@ -68,6 +68,9 @@ struct LammpsDumpReadOptions {
     bool unwrap{false};     ///< "unwrap": apply the ix iy iz image flags to x, y, z
                             ///< columns. Off (default), x, y, z are taken as written, as
                             ///< ASE does; xu and xsu are unwrapped whatever this is
+    bool order{true};       ///< "order": sort each frame's rows by the id column (true,
+                            ///< default), or keep file order (false, as ASE's order=False).
+                            ///< Ignored when there is no id column
 };
 
 [[nodiscard]] std::vector<Atoms> read_lammps_dump(std::string_view text,

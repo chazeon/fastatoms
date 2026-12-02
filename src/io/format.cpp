@@ -222,10 +222,11 @@ std::vector<Atoms> dispatch_read(std::string_view text, const std::string& forma
         return {read_lammps_data(text, o)};
     }
     if (format == "lammps-dump") {
-        check_keys(options, format, {"types", "unwrap"});
+        check_keys(options, format, {"types", "unwrap", "order"});
         LammpsDumpReadOptions o;
         o.types = get_types(options);
         o.unwrap = get_bool(options, "unwrap", false);
+        o.order = get_bool(options, "order", true);
         return read_lammps_dump(text, o);
     }
 #endif
@@ -264,10 +265,11 @@ static std::optional<Atoms> read_scanned_one(std::string_view text, const std::s
 #endif
 #ifdef FASTATOMS_WITH_LAMMPS
     if (format == "lammps-dump") {
-        check_keys(options, format, {"types", "unwrap"});
+        check_keys(options, format, {"types", "unwrap", "order"});
         LammpsDumpReadOptions o;
         o.types = get_types(options);
         o.unwrap = get_bool(options, "unwrap", false);
+        o.order = get_bool(options, "order", true);
         return detail::read_lammps_dump_at(text, o, index);
     }
 #endif
