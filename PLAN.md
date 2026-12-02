@@ -219,7 +219,7 @@ line). Read into `velocities`.
   - any other column becomes a float array.
 - An explicit `types` entry wins over the element column (the element column
   is then not consulted); the element column wins over the file's own types.
-- Rows are sorted by id.
+- Rows are sorted by id (`order`, default true; `order=false` keeps file order, as ASE).
 - `index` selects frames (`0`, `-1`, slice) without parsing the others in full.
 
 ### XYZ / extxyz
