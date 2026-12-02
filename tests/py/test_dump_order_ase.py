@@ -4,12 +4,15 @@ ASE sorts each frame's rows by the ``id`` column when ``order`` is true, and
 keeps file order when it is false; with no ``id`` column both ignore it. These
 tests read the same text with fastatoms and ASE and compare row by row.
 
-Two cases differ from ASE and are kept visible rather than hidden:
+Known differences (deliberate):
 
-* duplicate ids: ASE sorts with an unstable argsort, fastatoms with a stable
-  sort, so the order of equal ids differs (xfail, strict, with the shrunk input);
-* a type-only dump: ASE reads the type column as atomic numbers, fastatoms keeps
-  its dummy X for types (the documented rule), so the numbers differ.
+* duplicate ids: fastatoms sorts with a stable sort, so rows with equal ids keep
+  file order; ASE sorts with an unstable argsort, so its order of equal ids can
+  differ. Duplicate ids are rare, and copying ASE's tie order is not worth it.
+  See ``test_known_difference_duplicate_ids_keep_file_order``.
+* a type-only dump: fastatoms keeps its dummy element X for types (the documented
+  rule for dumps); ASE reads the type column as atomic numbers. The numbers differ
+  on purpose. See ``test_known_difference_type_only_numbers``.
 """
 
 from __future__ import annotations
@@ -157,30 +160,37 @@ def test_order_true_and_false_differ_only_by_row_order() -> None:
     np.testing.assert_allclose(_ase_read(text, order=False).positions[:, 0], ids, atol=1e-6)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="known conflict: ASE's unstable argsort orders duplicate ids differently from fastatoms' stable sort",
-)
-def test_duplicate_ids_order_matches_ase() -> None:
-    """Shrunk input: 17 rows, ids [1, 3, 1, 2, 1, 2, 2, 2, 3, 2, 1, 1, 2, 1, 2, 2, 3],
-    x = row index. fastatoms keeps the file order of each equal-id group. ASE's x
-    order is [0, 2, 4, 10, 11, 13, 14, 3, 5, 6, 7, 15, 9, 12, 8, 1, 16]; fastatoms's
-    is [0, 2, 4, 10, 11, 13, 3, 5, 6, 7, 9, 12, 14, 15, 1, 8, 16].
+def test_known_difference_duplicate_ids_keep_file_order() -> None:
+    """Known difference (deliberate): with duplicate ids, fastatoms keeps file order within each id.
+
+    Reason: duplicate ids are rare, and ASE's tie order comes from numpy's unstable
+    argsort, which is not worth copying. Shrunk input: 17 rows, x = row index.
+    This asserts only fastatoms' behaviour: rows sorted by id, and each equal-id
+    group in file order. ASE's sorted id sequence is checked too, since that does
+    not depend on how ties are ordered.
     """
     require_format("lammps-dump")
     ids = [1, 3, 1, 2, 1, 2, 2, 2, 3, 2, 1, 1, 2, 1, 2, 2, 3]
     coords = np.zeros((len(ids), 3))
     coords[:, 0] = np.arange(len(ids))
     text = _dump(ids, coords)
-    _assert_frame_matches(_fa_read(text, order=True), _ase_read(text, order=True))
+
+    rows = [round(float(x)) for x in _fa_read(text, order=True).positions[:, 0]]
+    assert [ids[r] for r in rows] == sorted(ids)
+    for atom_id in set(ids):
+        group = [r for r in rows if ids[r] == atom_id]
+        assert group == sorted(group)
+
+    ase_rows = [round(float(x)) for x in _ase_read(text, order=True).positions[:, 0]]
+    assert [ids[r] for r in ase_rows] == sorted(ids)
 
 
-def test_type_only_dump_numbers_differ_from_ase() -> None:
-    """Known conflict: with no element column, ASE uses the type column as atomic numbers.
+def test_known_difference_type_only_numbers() -> None:
+    """Known difference (deliberate): with no element column, fastatoms keeps dummy numbers.
 
-    ASE gives numbers [1, 2, 3] (H, He, Li) for types 1, 2, 3; fastatoms keeps the
-    dummy element X (0) with label "k", as its documented rule for dumps. Positions
-    and the order option still agree, which is what this test checks.
+    ASE reads the type column as atomic numbers: [1, 2, 3] (H, He, Li) for types 1, 2, 3.
+    fastatoms keeps the dummy element X (0) with label "k", as its documented rule for
+    dumps. Positions and the order option still agree, which is what this test checks.
     """
     require_format("lammps-dump")
     ids = _shuffled(12, 5)
