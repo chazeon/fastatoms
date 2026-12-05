@@ -598,24 +598,37 @@ FA_TEST(cif_deuterium_and_tritium_masses) {
     FA_CHECK(!read_cif(read_text("nacl.cif")).at(0).has_masses());
 }
 
-// Labels with three or more leading letters and no type symbol: the element
-// is the longest leading symbol of the label, the label is kept as written.
+// Labels with no type symbol: a leading element symbol counts only when the
+// character after it is not a lowercase letter. The two-letter symbol is
+// tried first, then the one-letter symbol.
 FA_TEST(cif_label_prefix_without_type_symbol) {
     const std::string text = cubic_block(
         "", "_atom_site_label\n_atom_site_fract_x\n_atom_site_fract_y\n_atom_site_fract_z\n",
         "SiT1 0.0 0.0 0.0\nMgM1 0.5 0.5 0.5\nO1 0.25 0.25 0.25\nOH1 0.75 0.75 0.75\n"
-        "H1 0.1 0.2 0.3\n");
+        "H1 0.1 0.2 0.3\nCAB1 0.1 0.1 0.1\nFe2+a 0.2 0.2 0.2\nTi_a 0.3 0.3 0.3\n"
+        "Tm1x 0.4 0.4 0.4\nXe3a 0.5 0.5 0.5\nCl-b 0.6 0.6 0.6\n");
     const Atoms atoms = read_cif(text).at(0);
-    FA_CHECK(atoms.size() == 5);
-    FA_CHECK(atoms.numbers() == (std::vector<int>{14, 12, 8, 8, 1}));
-    FA_CHECK(atoms.labels() == (std::vector<std::string>{"SiT1", "MgM1", "O1", "OH1", "H1"}));
+    FA_CHECK(atoms.size() == 11);
+    FA_CHECK(atoms.numbers() == (std::vector<int>{14, 12, 8, 8, 1, 6, 26, 22, 69, 54, 17}));
+    FA_CHECK(atoms.labels() == (std::vector<std::string>{"SiT1", "MgM1", "O1", "OH1", "H1", "CAB1",
+                                                         "Fe2+a", "Ti_a", "Tm1x", "Xe3a", "Cl-b"}));
+    // SI1 has no lowercase letter after the symbol and the label is read as a symbol: Si.
+    FA_CHECK(read_cif(cubic_block("", "_atom_site_label\n_atom_site_fract_x\n"
+                                      "_atom_site_fract_y\n_atom_site_fract_z\n",
+                                  "SI1 0 0 0\n"))
+                 .at(0)
+                 .numbers() == (std::vector<int>{14}));
 }
 
+// A word-like label (the symbol is followed by a lowercase letter) raises.
 FA_TEST(cif_label_without_element_prefix_throws) {
     const std::string header =
         "_atom_site_label\n_atom_site_fract_x\n_atom_site_fract_y\n_atom_site_fract_z\n";
     FA_CHECK(throws_with(cubic_block("", header, "1X 0 0 0\n"), "cannot determine"));
     FA_CHECK(throws_with(cubic_block("", header, "qa1 0 0 0\n"), "cannot determine"));
+    FA_CHECK(throws_with(cubic_block("", header, "Sodium1 0 0 0\n"), "cannot determine"));
+    FA_CHECK(throws_with(cubic_block("", header, "Carbon1 0 0 0\n"), "cannot determine"));
+    FA_CHECK(throws_with(cubic_block("", header, "Dummy1 0 0 0\n"), "cannot determine"));
 }
 
 FA_TEST_MAIN()

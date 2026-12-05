@@ -1,4 +1,12 @@
-"""CIF site element from the leading symbol of _atom_site_label (no type symbol)."""
+"""CIF site element from the leading symbol of _atom_site_label (no type symbol).
+
+Known differences from ASE (deliberate; see test_known_difference_*):
+
+- "Carbon1" (no type symbol): fastatoms raises, because the letters after "C"
+  form a word, and ASE reads it as calcium ("Ca").
+- "SI1" (no type symbol): fastatoms reads the symbol "SI" as silicon, ASE reads
+  the first letter and gives sulfur.
+"""
 
 from __future__ import annotations
 
@@ -69,18 +77,33 @@ def _single_site_cif(label: str) -> str:
     )
 
 
-def test_known_difference_sodium_label_guessed_as_sulfur(tmp_path: Path) -> None:
-    """Known difference from ASE: the label "Sodium1" with no type symbol.
+def test_label_word_sodium_raises(tmp_path: Path) -> None:
+    """The label "Sodium1" (no type symbol) is a word, not an element: it raises.
 
-    The rule takes the longest leading element symbol, so "So" is not one and
-    the site reads as S (sulfur). ASE cannot read this label and raises an
-    error naming "So". fastatoms asserts its own documented behaviour
-    here; the guess is a consequence of the prefix rule, not a verified element.
+    The symbol "So" is not an element, and "S" is followed by a lowercase
+    letter, so no prefix counts. ASE also raises (KeyError 'So').
     """
+    ase_io = pytest.importorskip("ase.io")
     path = _write(tmp_path, _single_site_cif("Sodium1"))
-    atoms = fastatoms.read(path, format="cif")
-    assert list(atoms.symbols) == ["S"]
-    assert list(atoms.labels) == ["Sodium1"]
+    with pytest.raises(fastatoms.FormatError, match="cannot determine the element"):
+        fastatoms.read(path, format="cif")
+    with pytest.raises(KeyError):
+        ase_io.read(path, format="cif")
+
+
+def test_known_difference_word_label_carbon_raises(tmp_path: Path) -> None:
+    """Known difference (deliberate): the label "Carbon1" (no type symbol) raises.
+
+    Shrunk input: one site, label "Carbon1", no _atom_site_type_symbol column.
+    The "C" of "Carbon" is followed by a lowercase letter, so it is not read as
+    a symbol. A word-like label raises instead of silently becoming a wrong
+    element. ASE reads the same label as calcium ("Ca").
+    """
+    ase_io = pytest.importorskip("ase.io")
+    path = _write(tmp_path, _single_site_cif("Carbon1"))
+    with pytest.raises(fastatoms.FormatError, match="cannot determine the element"):
+        fastatoms.read(path, format="cif")
+    assert ase_io.read(path, format="cif").get_chemical_symbols() == ["Ca"]
 
 
 def test_known_difference_upper_case_symbol_label(tmp_path: Path) -> None:

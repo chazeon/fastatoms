@@ -264,10 +264,12 @@ std::string bare_type_symbol(const gm::SmallStructure::Site& site) {
 
 /// The element a site label names when the block has no type symbol, for a
 /// label with three or more leading letters ("SiT1", "MgM1") that
-/// try_number_from_label rejects as a word. The longest leading element
-/// symbol wins, case as written: the two characters (upper then lower, "Si")
-/// are tried first, then the first character alone (upper, "O" in "OH1").
-/// Returns -1 for a label with no such prefix. Kept out of
+/// try_number_from_label rejects as a word. Rule: a leading element symbol
+/// counts only when the character after it is NOT a lowercase letter, so it
+/// is followed by a digit, an uppercase letter, another non-letter, or the
+/// end of the label. The two-character symbol (upper then lower, "Si") is
+/// tried first, then the one-character symbol ("O" in "OH1"). A label such as
+/// "Sodium1" or "Carbon1" has no such prefix and gives -1. Kept out of
 /// try_number_from_label, whose 3-letter guard the xyz, vasp and lammps
 /// readers rely on.
 int number_from_label_prefix(std::string_view label) noexcept {
@@ -279,12 +281,19 @@ int number_from_label_prefix(std::string_view label) noexcept {
     if (label.empty() || !is_upper(label[0])) {
         return -1;
     }
-    if (label.size() >= 2 && is_lower(label[1])) {
+    // The symbol must not be followed by a lowercase letter (a word, not a symbol).
+    const auto not_followed_by_lower = [&](std::size_t n) {
+        return label.size() == n || !is_lower(label[n]);
+    };
+    if (label.size() >= 2 && is_lower(label[1]) && not_followed_by_lower(2)) {
         if (const int z = try_number_from_symbol(label.substr(0, 2)); z >= 0) {
             return z;
         }
     }
-    return try_number_from_symbol(label.substr(0, 1));
+    if (not_followed_by_lower(1)) {
+        return try_number_from_symbol(label.substr(0, 1));
+    }
+    return -1;
 }
 
 int atomic_number(const gm::SmallStructure::Site& site) {
