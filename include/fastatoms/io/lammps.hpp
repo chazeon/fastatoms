@@ -46,6 +46,9 @@ struct LammpsDataReadOptions {
                                 ///< are kept as written). lj has no mass scale, so it
                                 ///< disables mass inference. Others: real, metal, si,
                                 ///< cgs, electron, micro, nano.
+    bool order{true};           ///< "order": sort atoms by id (true, default, as ASE's
+                                ///< sort_by_id=True), or keep the Atoms section's row order
+                                ///< (false). Duplicate ids are an error either way.
 };
 
 struct LammpsDataWriteOptions {

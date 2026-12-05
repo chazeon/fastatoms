@@ -213,12 +213,13 @@ std::vector<Atoms> dispatch_read(std::string_view text, const std::string& forma
 #endif
 #ifdef FASTATOMS_WITH_LAMMPS
     if (format == "lammps-data") {
-        check_keys(options, format, {"atom_style", "types", "unwrap", "units"});
+        check_keys(options, format, {"atom_style", "types", "unwrap", "units", "order"});
         LammpsDataReadOptions o;
         o.atom_style = get_string(options, "atom_style", "");
         o.types = get_types(options);
         o.unwrap = get_bool(options, "unwrap", false);
         o.units = get_string(options, "units", "metal");
+        o.order = get_bool(options, "order", true);
         return {read_lammps_data(text, o)};
     }
     if (format == "lammps-dump") {

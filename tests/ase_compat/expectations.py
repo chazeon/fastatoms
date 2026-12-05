@@ -159,14 +159,6 @@ EXPECTATIONS: list[Expectation] = [
     Expectation(_LDATA_RW + "test_bonds", "xfail", "c", _LDATA_SCOPE),
     Expectation(_LDATA_CONN + "test_connectivity*", "xfail", "c", _LDATA_SCOPE, modes=READ),
     Expectation(
-        _LDATA_CONN + "test_positions?False?",
-        "xfail",
-        "c",
-        "fastatoms always sorts atoms by id, so sort_by_id=False (file order) is not "
-        "available. Deliberate: the reader's atom order is id order.",
-        modes=READ,
-    ),
-    Expectation(
         _LDATA_RW + "test_atom_type_labels",
         "xfail",
         "c",

@@ -195,7 +195,10 @@ line). Read into `velocities`.
   so `Fe1` and `Fe2` can both be iron.
 
 **Other.**
-- Atoms are sorted by id, and the ids are kept as an `id` array.
+- Atoms are sorted by id (`order`, default true; `order=false` keeps the Atoms
+  section's row order, as ASE's `sort_by_id=False`). Duplicate ids are an error
+  in both modes. Velocities are matched by id, not by row, so they follow their
+  atom either way. The ids are kept as an `id` array.
 - `Velocities` is read.
 
 **Writer.**

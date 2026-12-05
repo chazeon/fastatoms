@@ -420,3 +420,58 @@ test("order: readAll and read at an index follow the option (shuffled and gapped
   assert.deepEqual(idsOf(read(text, { format: "lammps-dump", index: 1, order: true })), sortedSecond);
   assert.deepEqual(idsOf(read(text, { format: "lammps-dump", index: 0, order: false })), GAPPED_IDS);
 });
+
+/** The LAMMPS data repro: Atoms rows 3, 1, 2 (x = 3, 1, 2), two types, a 10 A box. */
+const DATA_REPRO = [
+  "repro",
+  "",
+  "3 atoms",
+  "2 atom types",
+  "0 10 xlo xhi",
+  "0 10 ylo yhi",
+  "0 10 zlo zhi",
+  "",
+  "Masses",
+  "",
+  "1 55.845",
+  "2 15.999",
+  "",
+  "Atoms # atomic",
+  "",
+  "3 2 3.0 0 0",
+  "1 1 1.0 0 0",
+  "2 2 2.0 0 0",
+  "",
+].join("\n");
+
+test("order: lammps-data repro sorted by id by default, file order with order: false (read)", {
+  skip: !has("lammps-data"),
+}, () => {
+  const sorted = io.read(DATA_REPRO, { format: "lammps-data", order: true });
+  assert.deepEqual([...sorted.getArray("id")], [1, 2, 3]);
+  assert.deepEqual([...sorted.getArray("type")], [1, 2, 2]);
+  assert.deepEqual(idsOf(sorted), [1, 2, 3]);
+
+  const defaults = io.read(DATA_REPRO, { format: "lammps-data" });
+  assert.deepEqual([...defaults.getArray("id")], [1, 2, 3]);
+
+  const file = io.read(DATA_REPRO, { format: "lammps-data", order: false });
+  assert.deepEqual([...file.getArray("id")], [3, 1, 2]);
+  assert.deepEqual([...file.getArray("type")], [2, 1, 2]);
+  assert.deepEqual(idsOf(file), [3, 1, 2]);
+});
+
+test("order: lammps-data repro through readAll and read at index 0 follows the option", {
+  skip: !has("lammps-data"),
+}, () => {
+  const on = readAll(DATA_REPRO, { format: "lammps-data", order: true });
+  assert.equal(on.length, 1);
+  assert.deepEqual([...on[0].getArray("id")], [1, 2, 3]);
+
+  const off = readAll(DATA_REPRO, { format: "lammps-data", order: false });
+  assert.equal(off.length, 1);
+  assert.deepEqual([...off[0].getArray("id")], [3, 1, 2]);
+
+  assert.deepEqual(idsOf(read(DATA_REPRO, { format: "lammps-data", index: 0, order: false })), [3, 1, 2]);
+  assert.deepEqual(idsOf(read(DATA_REPRO, { format: "lammps-data", index: 0, order: true })), [1, 2, 3]);
+});

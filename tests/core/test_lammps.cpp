@@ -1142,4 +1142,102 @@ FA_TEST(dump_order_ignored_without_id_column) {
     FA_CHECK(!on.has_int_array("id"));
 }
 
+// LAMMPS data file with two types (Fe, O masses), a cubic 0..10 box, and the
+// given Atoms rows; `tail` is appended after them (e.g. a Velocities section).
+std::string order_data(const std::string& atom_rows, int natoms, const std::string& tail = "") {
+    return "t\n\n" + std::to_string(natoms) +
+           " atoms\n2 atom types\n0 10 xlo xhi\n0 10 ylo yhi\n0 10 zlo zhi\n\n"
+           "Masses\n\n1 55.845\n2 15.999\n\nAtoms # atomic\n\n" +
+           atom_rows + tail;
+}
+
+Value::Map data_order_options(bool order) {
+    Value::Map options;
+    options.emplace_back("order", Value(order));
+    return options;
+}
+
+// The issue's repro: rows 3, 1, 2 in the file.
+FA_TEST(data_order_repro_sorts_by_id_and_false_keeps_file_order) {
+    const std::string text = order_data("3 2 3.0 0 0\n1 1 1.0 0 0\n2 2 2.0 0 0\n", 3);
+
+    const Atoms sorted = read_lammps_data(text);
+    FA_CHECK(sorted.int_array("id").data == std::vector<std::int64_t>({1, 2, 3}));
+    FA_CHECK(sorted.int_array("type").data == std::vector<std::int64_t>({1, 2, 2}));
+    for (std::size_t k = 0; k < 3; ++k) {
+        FA_CHECK_CLOSE(sorted.position(k).x, static_cast<double>(k + 1), 1e-9);
+    }
+
+    LammpsDataReadOptions off;
+    off.order = false;
+    const Atoms file = read_lammps_data(text, off);
+    FA_CHECK(file.int_array("id").data == std::vector<std::int64_t>({3, 1, 2}));
+    FA_CHECK(file.int_array("type").data == std::vector<std::int64_t>({2, 1, 2}));
+    FA_CHECK_CLOSE(file.position(0).x, 3.0, 1e-9);
+    FA_CHECK_CLOSE(file.position(1).x, 1.0, 1e-9);
+    FA_CHECK_CLOSE(file.position(2).x, 2.0, 1e-9);
+}
+
+// Velocities are matched by id, so each velocity follows its atom in both
+// orders: the Velocities rows come in a third order.
+FA_TEST(data_order_velocities_follow_their_atom) {
+    const std::string text =
+        order_data("3 2 3.0 0 0\n1 1 1.0 0 0\n2 2 2.0 0 0\n", 3,
+                   "\nVelocities\n\n2 20 21 22\n3 30 31 32\n1 10 11 12\n");
+    const auto check_velocities = [](const Atoms& atoms) {
+        const auto v = atoms.velocities();
+        const auto ids = atoms.int_array("id").data;
+        FA_CHECK(v.size() == 3 * ids.size());
+        for (std::size_t k = 0; k < ids.size(); ++k) {
+            const auto id = static_cast<double>(ids[k]);
+            FA_CHECK_CLOSE(v[3 * k + 0], 10.0 * id, 1e-12);
+            FA_CHECK_CLOSE(v[3 * k + 1], 10.0 * id + 1.0, 1e-12);
+            FA_CHECK_CLOSE(v[3 * k + 2], 10.0 * id + 2.0, 1e-12);
+        }
+    };
+
+    const Atoms sorted = read_lammps_data(text);
+    FA_CHECK(sorted.int_array("id").data == std::vector<std::int64_t>({1, 2, 3}));
+    check_velocities(sorted);
+
+    LammpsDataReadOptions off;
+    off.order = false;
+    const Atoms file = read_lammps_data(text, off);
+    FA_CHECK(file.int_array("id").data == std::vector<std::int64_t>({3, 1, 2}));
+    check_velocities(file);
+}
+
+// Duplicate ids raise in both modes; the line is the second occurrence in file order.
+FA_TEST(data_order_duplicate_ids_raise_in_both_modes) {
+    const std::string text = order_data("2 1 1 1 1\n1 1 2 2 2\n2 2 3 3 3\n", 3);
+    LammpsDataReadOptions off;
+    off.order = false;
+    for (const LammpsDataReadOptions& options : {LammpsDataReadOptions{}, off}) {
+        const std::string message =
+            format_error_of([&] { (void)read_lammps_data(text, options); });
+        FA_CHECK(message == "LAMMPS line 18: duplicate atom id 2");
+    }
+    FA_CHECK(format_error_of([&] {
+        (void)read_all(text, "lammps-data", Value(data_order_options(false)));
+    }) == "LAMMPS line 18: duplicate atom id 2");
+}
+
+// The format API: read and read_all take "order" for lammps-data.
+FA_TEST(data_order_through_format_dispatch) {
+    const std::string text = order_data("3 2 3.0 0 0\n1 1 1.0 0 0\n2 2 2.0 0 0\n", 3);
+
+    const Atoms off = fastatoms::io::read(text, "lammps-data", Value(data_order_options(false)));
+    FA_CHECK(off.int_array("id").data == std::vector<std::int64_t>({3, 1, 2}));
+    const auto all_off = read_all(text, "lammps-data", Value(data_order_options(false)));
+    FA_CHECK(all_off.size() == 1);
+    FA_CHECK(all_off.at(0).int_array("id").data == std::vector<std::int64_t>({3, 1, 2}));
+
+    const Atoms on = fastatoms::io::read(text, "lammps-data", Value(data_order_options(true)));
+    FA_CHECK(on.int_array("id").data == std::vector<std::int64_t>({1, 2, 3}));
+    const auto all_on = read_all(text, "lammps-data", Value(data_order_options(true)));
+    FA_CHECK(all_on.at(0).int_array("id").data == std::vector<std::int64_t>({1, 2, 3}));
+    const Atoms defaults = fastatoms::io::read(text, "lammps-data");
+    FA_CHECK(defaults.int_array("id").data == std::vector<std::int64_t>({1, 2, 3}));
+}
+
 FA_TEST_MAIN()

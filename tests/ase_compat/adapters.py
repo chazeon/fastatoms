@@ -474,7 +474,8 @@ def read_lammps_data(
 
     * ``Z_of_type``: each type is labelled with the element symbol, so the
       reader resolves it to the same atomic number.
-    * ``sort_by_id``: the frame is reordered by the ``id`` column, as ASE does.
+    * ``sort_by_id``: forwarded to fastatoms as ``order``: the rows are sorted
+      by the ``id`` column (True, default) or keep the Atoms section's order.
     * ``read_image_flags=True`` (ASE default): fastatoms' ``unwrap``.
     * ``units``: positions, cell, masses and velocities are converted from the
       LAMMPS unit system to ASE units with ASE's conversion table. fastatoms
@@ -487,16 +488,17 @@ def read_lammps_data(
     CALLS.append("read_lammps_data")
     if style is not None:
         atom_style = style
-    options: dict[str, Any] = {"unwrap": bool(read_image_flags), "units": units}
+    options: dict[str, Any] = {
+        "unwrap": bool(read_image_flags),
+        "units": units,
+        "order": bool(sort_by_id),
+    }
     if atom_style:
         options["atom_style"] = atom_style
     if Z_of_type:
         options["types"] = {str(int(t)): chemical_symbols[int(z)] for t, z in Z_of_type.items()}
     frame = _read(fileobj, "lammps-data", None, **options)
     atoms = _mol_to_ase(_to_ase(frame))
-
-    if sort_by_id and "id" in atoms.arrays:
-        atoms = atoms[np.argsort(np.asarray(atoms.arrays["id"]), kind="stable")]
 
     if units != "ASE":
         # ASE's convert() is the unit table in ase.calculators.lammps.

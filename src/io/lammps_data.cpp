@@ -11,6 +11,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -472,12 +473,24 @@ Atoms read_lammps_data(std::string_view text, const LammpsDataReadOptions& optio
     }
     const Cell cell(matrix, {true, true, true});
 
-    // Sorting by id keeps file order for ids that are already ascending.
-    std::stable_sort(atoms.begin(), atoms.end(),
-                     [](const AtomRecord& a, const AtomRecord& b) { return a.id < b.id; });
-    for (std::size_t k = 1; k < atoms.size(); ++k) {
-        if (atoms[k].id == atoms[k - 1].id) {
-            line_error(atoms[k].line, "duplicate atom id " + std::to_string(atoms[k].id));
+    // Sorting by id keeps file order for ids that are already ascending. With
+    // order false the rows stay in file order, and duplicates are found with a
+    // set, reporting the second occurrence in file order.
+    if (options.order) {
+        std::stable_sort(atoms.begin(), atoms.end(),
+                         [](const AtomRecord& a, const AtomRecord& b) { return a.id < b.id; });
+        for (std::size_t k = 1; k < atoms.size(); ++k) {
+            if (atoms[k].id == atoms[k - 1].id) {
+                line_error(atoms[k].line, "duplicate atom id " + std::to_string(atoms[k].id));
+            }
+        }
+    } else {
+        std::unordered_set<std::int64_t> seen;
+        seen.reserve(atoms.size());
+        for (const AtomRecord& r : atoms) {
+            if (!seen.insert(r.id).second) {
+                line_error(r.line, "duplicate atom id " + std::to_string(r.id));
+            }
         }
     }
 
