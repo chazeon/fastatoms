@@ -268,7 +268,6 @@ void build_cells(const Plan& plan, const Mat3& cell, Geometry& g) {
     const double used = static_cast<double>(plan.used_atoms.size());
     const double slots = static_cast<double>(std::max<std::size_t>(1, plan.atoms_of_slot.size()));
     const double target_bins = std::max(1.0, std::min(4.0 * used, 16.0 * used / slots));
-    const int cap = static_cast<int>(std::cbrt(target_bins)) + 1;
 
     Doubles3 fmin{}, fmax{};
     fmin.fill(std::numeric_limits<double>::infinity());
@@ -285,12 +284,44 @@ void build_cells(const Plan& plan, const Mat3& cell, Geometry& g) {
         }
     }
 
-    std::array<double, 3> h{};
+    // The budget is on the product of the three bin counts, not on each axis,
+    // so an elongated cell gets its bins along its long axis. An axis's natural
+    // count is extent / c_search. When the product of those is over the budget,
+    // every count is scaled by one factor s (an axis that would fall below one
+    // bin stays at one), and s is the largest that keeps the product within it.
+    Doubles3 natural{};
     for (std::size_t k = 0; k < 3; ++k) {
         const double span = plan.pbc[k] ? 1.0 : fmax[k] - fmin[k];
         const double extent = span * g.width[k];
-        const int nbk = std::clamp(static_cast<int>(std::min(std::floor(extent / c_search), 1e9)), 1,
-                                   std::max(1, cap));
+        natural[k] = std::clamp(std::min(std::floor(extent / c_search), 1e9), 1.0, 1e9);
+    }
+    const auto counts_at = [&natural](double s) {
+        Ints3 nb{};
+        for (std::size_t k = 0; k < 3; ++k) {
+            nb[k] = static_cast<int>(std::max(1.0, std::floor(natural[k] * s)));
+        }
+        return nb;
+    };
+    const auto bins_at = [&counts_at](double s) {
+        const Ints3 nb = counts_at(s);
+        return static_cast<double>(nb[0]) * nb[1] * nb[2];
+    };
+    double scale = 1.0;
+    if (bins_at(1.0) > target_bins) {
+        double lo = 0.0;  // one bin in all: within the budget, since target_bins >= 1
+        double hi = 1.0;
+        for (int iter = 0; iter < 64; ++iter) {
+            const double mid = 0.5 * (lo + hi);
+            (bins_at(mid) <= target_bins ? lo : hi) = mid;
+        }
+        scale = lo;
+    }
+    const Ints3 counts = counts_at(scale);
+
+    std::array<double, 3> h{};
+    for (std::size_t k = 0; k < 3; ++k) {
+        const double span = plan.pbc[k] ? 1.0 : fmax[k] - fmin[k];
+        const int nbk = counts[k];
         g.nb[k] = nbk;
         h[k] = plan.pbc[k] ? 1.0 / nbk : (nbk > 1 ? span / nbk : 0.0);
         if (!plan.pbc[k] && nbk == 1) {

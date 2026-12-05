@@ -468,6 +468,44 @@ FA_TEST(batch_many_kinds_bounds_the_bin_table) {
     check_frame(out, 0, expect);
 }
 
+namespace {
+
+/// One frame in the given cell, checked against the reference: elongated and
+/// slab cells, and cells whose bin budget binds (the bins shrink to fit it).
+void run_fixed_cell(std::uint32_t seed, std::size_t n, const Mat3& cell_m, const Pbc& pbc,
+                    const std::vector<KindPair>& pairs) {
+    std::mt19937 rng(seed);
+    std::uniform_int_distribution<int> kind(0, 2);
+    std::vector<std::int32_t> kinds(n);
+    for (std::int32_t& k : kinds) k = kind(rng);
+    const Cell cell(cell_m, pbc);
+    const std::vector<double> positions = random_positions(rng, cell, n);
+    const std::vector<double> cells(cell_m.m.begin(), cell_m.m.end());
+    const NeighborBatch out =
+        neighbor_pairs_batch(kinds, pbc, pairs, positions.data(), cells.data(), 1);
+    const std::vector<Entry> expect = reference_frame(kinds, cell, positions, pairs);
+    FA_CHECK(!expect.empty());
+    check_frame(out, 0, expect);
+}
+
+}  // namespace
+
+FA_TEST(batch_elongated_cells_match_list) {
+    // A 1x1xN stack: one long periodic axis, which takes the bins.
+    run_fixed_cell(31, 240, Mat3{4.0, 0, 0, 0, 4.0, 0, 0, 0, 160.0}, {true, true, true},
+                   {{0, 1, 2.6}, {1, 1, 2.6}});
+    // A slab: two periodic axes, the third free and long.
+    run_fixed_cell(32, 300, Mat3{12.0, 0, 0, 0, 12.0, 0, 0, 0, 120.0}, {true, true, false},
+                   {{0, 1, 2.6}, {1, 2, 2.6}});
+    // Bin budget binds: the natural counts (10 x 10 x 10) are over 4 bins per
+    // atom (400), so every count is scaled down together.
+    run_fixed_cell(33, 100, Mat3{40.0, 0, 0, 0, 40.0, 0, 0, 0, 40.0}, {true, true, true},
+                   {{0, 1, 4.0}, {1, 2, 4.0}});
+    // Elongated and over budget: natural counts 5 x 5 x 50 for 150 atoms, scaled to fit 600.
+    run_fixed_cell(34, 150, Mat3{20.0, 0, 0, 0, 20.0, 0, 0, 0, 200.0}, {true, true, true},
+                   {{0, 1, 4.0}, {0, 2, 4.0}});
+}
+
 FA_TEST(far_atoms_batch_rules_are_per_atom_and_fractional_only_for_listed_kinds) {
     // Kinds 0 and 1 are listed (pair 0-1), kind 2 is not. Cell 10 A, all periodic.
     const Pbc pbc{{true, true, true}};
