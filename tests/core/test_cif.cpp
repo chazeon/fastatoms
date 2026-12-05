@@ -598,4 +598,24 @@ FA_TEST(cif_deuterium_and_tritium_masses) {
     FA_CHECK(!read_cif(read_text("nacl.cif")).at(0).has_masses());
 }
 
+// Labels with three or more leading letters and no type symbol: the element
+// is the longest leading symbol of the label, the label is kept as written.
+FA_TEST(cif_label_prefix_without_type_symbol) {
+    const std::string text = cubic_block(
+        "", "_atom_site_label\n_atom_site_fract_x\n_atom_site_fract_y\n_atom_site_fract_z\n",
+        "SiT1 0.0 0.0 0.0\nMgM1 0.5 0.5 0.5\nO1 0.25 0.25 0.25\nOH1 0.75 0.75 0.75\n"
+        "H1 0.1 0.2 0.3\n");
+    const Atoms atoms = read_cif(text).at(0);
+    FA_CHECK(atoms.size() == 5);
+    FA_CHECK(atoms.numbers() == (std::vector<int>{14, 12, 8, 8, 1}));
+    FA_CHECK(atoms.labels() == (std::vector<std::string>{"SiT1", "MgM1", "O1", "OH1", "H1"}));
+}
+
+FA_TEST(cif_label_without_element_prefix_throws) {
+    const std::string header =
+        "_atom_site_label\n_atom_site_fract_x\n_atom_site_fract_y\n_atom_site_fract_z\n";
+    FA_CHECK(throws_with(cubic_block("", header, "1X 0 0 0\n"), "cannot determine"));
+    FA_CHECK(throws_with(cubic_block("", header, "qa1 0 0 0\n"), "cannot determine"));
+}
+
 FA_TEST_MAIN()

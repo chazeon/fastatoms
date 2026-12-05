@@ -262,6 +262,31 @@ std::string bare_type_symbol(const gm::SmallStructure::Site& site) {
     return bare;
 }
 
+/// The element a site label names when the block has no type symbol, for a
+/// label with three or more leading letters ("SiT1", "MgM1") that
+/// try_number_from_label rejects as a word. The longest leading element
+/// symbol wins, case as written: the two characters (upper then lower, "Si")
+/// are tried first, then the first character alone (upper, "O" in "OH1").
+/// Returns -1 for a label with no such prefix. Kept out of
+/// try_number_from_label, whose 3-letter guard the xyz, vasp and lammps
+/// readers rely on.
+int number_from_label_prefix(std::string_view label) noexcept {
+    while (!label.empty() && std::isspace(static_cast<unsigned char>(label.front()))) {
+        label.remove_prefix(1);
+    }
+    const auto is_lower = [](char c) { return std::islower(static_cast<unsigned char>(c)) != 0; };
+    const auto is_upper = [](char c) { return std::isupper(static_cast<unsigned char>(c)) != 0; };
+    if (label.empty() || !is_upper(label[0])) {
+        return -1;
+    }
+    if (label.size() >= 2 && is_lower(label[1])) {
+        if (const int z = try_number_from_symbol(label.substr(0, 2)); z >= 0) {
+            return z;
+        }
+    }
+    return try_number_from_symbol(label.substr(0, 1));
+}
+
 int atomic_number(const gm::SmallStructure::Site& site) {
     const std::string bare = bare_type_symbol(site);
     int z = try_number_from_symbol(bare);
@@ -270,6 +295,9 @@ int atomic_number(const gm::SmallStructure::Site& site) {
     }
     if (z < 0) {
         z = try_number_from_label(site.label);
+    }
+    if (z < 0) {
+        z = number_from_label_prefix(site.label);
     }
     if (z < 0) {
         throw FormatError("cif: cannot determine the element of site '" + site.label + "'");

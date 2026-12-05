@@ -154,6 +154,46 @@ test("cif: info.occupancy and spacegroup_kinds follow ASE", {
   assert.deepEqual([...atoms.getArray("spacegroup_kinds")], [0, 2]);
 });
 
+/** Labels with no type symbol: the element is the label's leading symbol. */
+const LABEL_CIF = [
+  "data_antigorite_labels",
+  "_cell_length_a 5.3",
+  "_cell_length_b 9.2",
+  "_cell_length_c 7.3",
+  "_cell_angle_alpha 90",
+  "_cell_angle_beta 100.5",
+  "_cell_angle_gamma 90",
+  "loop_",
+  "_atom_site_label",
+  "_atom_site_fract_x",
+  "_atom_site_fract_y",
+  "_atom_site_fract_z",
+  "SiT1 0.1 0.25 0.2",
+  "MgM1 0.5 0.5 0.5",
+  "O1 0.3 0.25 0.6",
+  "OH1 0.7 0.75 0.1",
+  "H1 0.2 0.3 0.4",
+  "",
+].join("\n");
+
+test("cif: element from the leading symbol of the label when there is no type symbol", {
+  skip: !has("cif"),
+}, () => {
+  const atoms = io.read(LABEL_CIF, { format: "cif" });
+  assert.equal(atoms.length, 5);
+  assert.deepEqual(atoms.getChemicalSymbols(), ["Si", "Mg", "O", "O", "H"]);
+  assert.deepEqual(atoms.getLabels(), ["SiT1", "MgM1", "O1", "OH1", "H1"]);
+  const frac = [0.1, 0.25, 0.2, 0.5, 0.5, 0.5, 0.3, 0.25, 0.6, 0.7, 0.75, 0.1, 0.2, 0.3, 0.4];
+  const scaled = atoms.getScaledPositions();
+  for (let i = 0; i < frac.length; i++) {
+    assert.ok(Math.abs(scaled[i] - frac[i]) < 1e-9, `scaled[${i}] = ${scaled[i]}`);
+  }
+  const row = (r) => Math.hypot(atoms.cell[3 * r], atoms.cell[3 * r + 1], atoms.cell[3 * r + 2]);
+  assert.ok(Math.abs(row(0) - 5.3) < 1e-9);
+  assert.ok(Math.abs(row(1) - 9.2) < 1e-9);
+  assert.ok(Math.abs(row(2) - 7.3) < 1e-9);
+});
+
 test("format is guessed from the filename, else an error names the file", { skip: !has("vasp") }, () => {
   assert.equal(io.read(POSCAR, { filename: "CONTCAR" }).length, 2);
   assert.throws(() => io.read("just some text\n", { filename: "notes.txt" }), /notes\.txt/);
